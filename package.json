@@ -1,0 +1,63 @@
+{
+  "name": "antarctica-engine",
+  "version": "4.0.0",
+  "description": "Antarctica Engine Gyro & Mouse Input Mapping Software",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "build": "electron-builder"
+  },
+  "author": "THANKUN",
+  "license": "GPL-3.0-or-later",
+  "dependencies": {
+    "koffi": "^2.8.9",
+    "serialport": "^12.0.0"
+  },
+  "devDependencies": {
+    "electron": "^28.0.0",
+    "electron-builder": "^24.13.3"
+  },
+  "build": {
+    "appId": "com.thankun.antarcticaengine",
+    "productName": "Antarctica Engine",
+    "asar": true,
+    "afterAllArtifactBuild": "./rename-build.js",
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "main.js",
+      "renderer.js",
+      "i18n.js",
+      "graph_editor.js",
+      "index.html",
+      "icon.png",
+      "loading.png",
+      "loading2.png",
+      "gyro.png",
+      "mouse.png",
+      "arcade.png",
+      "calib.png",
+      "banner1.png",
+      "banner3.png",
+      "banner4.png"
+    ],
+    "win": {
+      "target": "dir",
+      "icon": "icon.ico",
+      "signAndEditExecutable": true
+    },
+    "extraResources": [
+      "AEmouse.ino.uf2",
+      "defaults.json"
+    ],
+    "extraFiles": [
+      "SDL2.dll",
+      "SDL3.dll",
+      "libVIIPER.dll",
+      "AntarcticaAudio.dll",
+      "LICENSE",
+      "THIRD_PARTY_LICENSES.txt"
+    ]
+  }
+}
