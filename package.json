@@ -1,6 +1,6 @@
 {
   "name": "antarctica-engine",
-  "version": "4.0.0",
+  "version": "4.0.1",
   "description": "Antarctica Engine Gyro & Mouse Input Mapping Software",
   "main": "main.js",
   "scripts": {
