@@ -581,13 +581,14 @@ window.addEventListener('load', () => {
         const badgeEl = document.getElementById('gyro-fine-mode-badge');
         const ds4Box = document.getElementById('ds4-adv-container');
 
+        const isNativeAny = isNative || (outMode === 'DSU_UDP');
         if (card) {
-            card.style.display = isNative ? 'none' : 'block';
+            card.style.display = 'block';
             card.style.borderLeftColor = isStick ? '#ffcc00' : 'var(--accent)';
         }
         if (titleEl) titleEl.style.color = isStick ? '#ffcc00' : 'var(--accent)';
         if (badgeEl) {
-            badgeEl.innerText = isStick ? 'VIRTUAL PAD STICK' : 'MOUSE GYRO';
+            badgeEl.innerText = isStick ? 'VIRTUAL PAD STICK' : (isNativeAny ? 'AE NATIVE (3D)' : 'MOUSE GYRO');
             badgeEl.style.color = isStick ? '#ffcc00' : 'var(--accent)';
         }
         if (ds4Box) {
@@ -678,8 +679,54 @@ window.addEventListener('load', () => {
     setupSync('i-native-gyro-sens', 'v-native-gyro-sens', 'NATIVE_GYRO_SENS');
     loadUI('i-native-gyro-ys', 'v-native-gyro-ys', CONFIG.NATIVE_GYRO_Y_SCALE ?? 1.0);
     setupSync('i-native-gyro-ys', 'v-native-gyro-ys', 'NATIVE_GYRO_Y_SCALE');
+    loadUI('i-native-gdz', 'v-native-gdz', CONFIG.NATIVE_GYRO_DEADZONE ?? 0.0);
+    setupSync('i-native-gdz', 'v-native-gdz', 'NATIVE_GYRO_DEADZONE');
     loadUI('i-native-gyro-anti-dz', 'v-native-gyro-anti-dz', CONFIG.NATIVE_GYRO_ANTI_DEADZONE ?? 0.0);
     setupSync('i-native-gyro-anti-dz', 'v-native-gyro-anti-dz', 'NATIVE_GYRO_ANTI_DEADZONE');
+
+        const lock1to1Cb = document.getElementById('c-native-1to1-lock');
+    const dsuUdpCb = document.getElementById('c-dsu-udp-enable');
+    const dsuBadge = document.getElementById('dsu-udp-badge');
+
+    const renderDsuBadge = (st) => {
+        if (!dsuBadge || !st) return;
+        if (st.state === 'STREAMING') {
+            dsuBadge.innerText = `● UDP :${st.port} (${st.clients})`;
+            dsuBadge.style.color = '#a3ff12';
+            dsuBadge.style.borderColor = '#a3ff12';
+        } else if (st.state === 'READY') {
+            dsuBadge.innerText = `UDP :${st.port} READY`;
+            dsuBadge.style.color = '#4dd0e1';
+            dsuBadge.style.borderColor = '#4dd0e1';
+        } else if (st.state === 'PORT_BUSY') {
+            dsuBadge.innerText = `UDP :${st.port} IN USE`;
+            dsuBadge.style.color = '#ff5555';
+            dsuBadge.style.borderColor = '#ff5555';
+        } else {
+            dsuBadge.innerText = `UDP :${st.port || 26760} OFF`;
+            dsuBadge.style.color = '#666';
+            dsuBadge.style.borderColor = '#333';
+        }
+    };
+    ipcRenderer.on('dsu-udp-status', (e, st) => renderDsuBadge(st));
+    ipcRenderer.invoke('get-dsu-status').then(renderDsuBadge);
+
+    if (lock1to1Cb) {
+        lock1to1Cb.checked = (CONFIG.NATIVE_1TO1_LOCK !== false);
+        lock1to1Cb.addEventListener('change', (e) => {
+            ipcRenderer.send('update-config', { NATIVE_1TO1_LOCK: e.target.checked });
+            if (typeof window.updateOutModeUI === 'function') {
+                window.updateOutModeUI(document.getElementById('i-out-mode')?.value || 'KEYMOUSE');
+            }
+        });
+    }
+    if (dsuUdpCb) {
+        dsuUdpCb.checked = (CONFIG.DSU_UDP_ENABLE === true);
+        dsuUdpCb.addEventListener('change', (e) => {
+            ipcRenderer.send('update-config', { DSU_UDP_ENABLE: e.target.checked });
+        });
+    }
+
 
     // 🟢 [출력 모드 3단 스위치 제어]
     // ==========================================
@@ -705,106 +752,106 @@ window.addEventListener('load', () => {
         console.error("드라이버 체크 실패:", err);
     }
 
-    // 🟢 [통합 클린 버전] 출력 모드 라우터 (강제 잠금 완전 해제!)
+    // 🟢 [통합 클린 버전] 출력 모드 라우터 (AE Native · DSU UDP 자동 숨김 포함)
     const updateOutModeUI = (val) => {
+        const isDsuOnly = (val === 'DSU_UDP');
         const isVirtual = (val === 'DSE_VIRTUAL' || val === 'X360_VIRTUAL');
         const isDongle = (val === 'AE_DONGLE');
 
         const outModeEl = document.getElementById('i-out-mode');
         const guideBtn = document.getElementById('guide-driver-btn');
         const nativeGyroBox = document.getElementById('vds4-native-gyro-box');
+        const dseModeWrap = document.getElementById('dse-gyro-mode-select-wrap');
+        const aeNativeBar = document.getElementById('ae-native-controls-bar');
+        const dsuToggleWrap = document.getElementById('dsu-udp-toggle-wrap');
+        const nativeAntiBox = document.getElementById('vds4-native-anti-box');
         const dseGyroModeEl = document.getElementById('i-dse-gyro-mode');
         const dseGyroMode = (val === 'DSE_VIRTUAL' && dseGyroModeEl) ? dseGyroModeEl.value : 'STICK';
+        const isNativeMode = isDsuOnly || (val === 'DSE_VIRTUAL' && dseGyroMode === 'NATIVE');
+        const is1to1Lock = isNativeMode && (document.getElementById('c-native-1to1-lock')?.checked !== false);
         const isDseMouseHybrid = (val === 'DSE_VIRTUAL' && (dseGyroMode === 'MOUSE' || dseGyroMode === 'AE_MOUSE'));
-
         const isStickGyroMode = isVirtual && (val === 'X360_VIRTUAL' || dseGyroMode === 'STICK');
-        
-        // 👇👇 [수정] KBM 및 DSE + Mouse 혼합 모드에서는 마우스 스틱 UI 노출 👇👇
+
         const stickMouseContainer = document.getElementById('stick-mouse-container');
-        
         if (stickMouseContainer) {
-            stickMouseContainer.style.display = (!isVirtual || isDseMouseHybrid) ? 'block' : 'none';
+            stickMouseContainer.style.display = ((!isVirtual && !isDsuOnly) || isDseMouseHybrid) ? 'block' : 'none';
         }
 
-        // HTML에 쪼개놓은 클래스(.anti-dz-wrapper)를 싹 다 찾아서 가상 패드일 때만 켜줍니다.
-        const antiDzWrappers = document.querySelectorAll('.anti-dz-wrapper');
-        antiDzWrappers.forEach(el => {
+        document.querySelectorAll('.anti-dz-wrapper').forEach(el => {
             el.style.display = isVirtual ? 'block' : 'none';
         });
-        // 👆👆 수정 끝 👆👆
 
-        // 🟢 1. 무조건 활성화! (빨간 글씨 및 차단 로직 완벽 삭제)
         const dseOpt = outModeEl ? outModeEl.querySelector('option[value="DSE_VIRTUAL"]') : null;
         const x360Opt = outModeEl ? outModeEl.querySelector('option[value="X360_VIRTUAL"]') : null;
-        if(dseOpt) { dseOpt.disabled = false; dseOpt.style.color = ''; dseOpt.innerText = 'Virtual DSE'; }
-        if(x360Opt) { x360Opt.disabled = false; x360Opt.style.color = ''; x360Opt.innerText = 'Virtual X360'; }
+        if (dseOpt) { dseOpt.disabled = false; dseOpt.style.color = ''; dseOpt.innerText = 'Virtual DSE'; }
+        if (x360Opt) { x360Opt.disabled = false; x360Opt.style.color = ''; x360Opt.innerText = 'Virtual X360'; }
 
-        // 🟢 2. 가상 패드이면서 + 드라이버가 없는 상태일 때만 도우미(가이드) 버튼 노출!
-        if(guideBtn) {
-            guideBtn.style.display = (isVirtual && !isDriverInstalled) ? 'block' : 'none';
-        }
+        if (guideBtn) guideBtn.style.display = (isVirtual && !isDriverInstalled) ? 'block' : 'none';
 
-        // 3. 설명 텍스트 & 모션 자이로 패널 숨기기
         if (descEl) {
-            if (isVirtual) descEl.innerHTML = `* 가상 <b>${val === 'DSE_VIRTUAL' ? '듀얼센스 엣지' : '엑스박스 360'}</b> 패드로 출력하며, 자이로를 스틱으로 사용합니다. USBIP의 설치가 필요합니다.`;
+            if (isDsuOnly) descEl.innerText = "* 가상 패드(USBIP) 없이 안타티카 3D 필터 자이로·가속도계를 Cemuhook DSU UDP(127.0.0.1:26760)로 직송합니다.";
+            else if (isVirtual) descEl.innerHTML = `* 가상 <b>${val === 'DSE_VIRTUAL' ? '듀얼센스 엣지' : '엑스박스 360'}</b> 패드로 출력하며, 자이로를 스틱으로 사용합니다. USBIP의 설치가 필요합니다.`;
             else if (isDongle) descEl.innerText = "* 안타티카 하드웨어 동글을 통해 키마 신호를 전송합니다.";
             else descEl.innerText = "* 윈도우 소프트웨어 API로 키보드와 마우스 신호를 출력합니다.";
         }
-        
-        if (sensBox) {
-            sensBox.style.display = isStickGyroMode ? 'block' : 'none';
-        }
-        
-        if (nativeGyroBox) nativeGyroBox.style.display = (val === 'DSE_VIRTUAL') ? 'block' : 'none';
 
-        // 4. 출력 모드별 독립 프로필 저장소 전환 (가상 패드도 리매핑 가능, 기본값은 NONE)
-        if (typeof window.switchMapModeStore === 'function') {
-            window.switchMapModeStore(val);
-        }
-        if (typeof updateStickPlaceholders === 'function') {
-            updateStickPlaceholders(val);
-        }
+        if (sensBox) sensBox.style.display = isStickGyroMode ? 'block' : 'none';
+        if (nativeGyroBox) nativeGyroBox.style.display = (val === 'DSE_VIRTUAL' || isDsuOnly) ? 'block' : 'none';
+        if (dseModeWrap) dseModeWrap.style.display = (val === 'DSE_VIRTUAL') ? 'block' : 'none';
+        if (aeNativeBar) aeNativeBar.style.display = isNativeMode ? 'block' : 'none';
+        if (dsuToggleWrap) dsuToggleWrap.style.display = isDsuOnly ? 'none' : 'flex';
+        if (nativeAntiBox) nativeAntiBox.style.display = (isNativeMode && !is1to1Lock) ? 'block' : 'none';
 
-        // 🟢 통합 파인튜닝 카드 & KBM 게이트 상태 갱신
-        const isNativeDse = (val === 'DSE_VIRTUAL' && dseGyroMode === 'NATIVE');
+        // 🟢 AE Native 모드에서 못 쓰는 UI 자동 숨김 (display: none)
+        const setVis = (id, show, disp = 'block') => {
+            const el = document.getElementById(id);
+            if (el) el.style.display = show ? disp : 'none';
+        };
+        setVis('dash-dpi-block', !isNativeMode);
+        setVis('dash-gdz-block', !isNativeMode);
+        setVis('dash-ys-block', !isNativeMode);
+        setVis('dash-native-dz-block', isNativeMode);
+        setVis('dash-activation-controls', !is1to1Lock);
+        setVis('dash-fusion-lock-banner', is1to1Lock);
+        setVis('gyro-space-card', !is1to1Lock);
+        setVis('gyro-space-top-block', !isNativeMode);
+        setVis('stick-tuning-card', !isDsuOnly);
+        setVis('adv-angle-snap-block', !isNativeMode);
+
+        ['i-x-src', 'i-y-src'].forEach(id => {
+            const el = document.getElementById(id);
+            if (el) el.style.display = isNativeMode ? 'none' : 'block';
+        });
+
         const kbmGatesEl = document.getElementById('kbm-exclusive-gates');
-        const lockMouseCards = isVirtual && !isDseMouseHybrid;
-
         if (kbmGatesEl) {
-            kbmGatesEl.style.opacity = isNativeDse ? '0.3' : '1';
-            kbmGatesEl.style.pointerEvents = isNativeDse ? 'none' : 'auto';
+            kbmGatesEl.style.opacity = '1';
+            kbmGatesEl.style.pointerEvents = 'auto';
         }
+
+        if (typeof window.switchMapModeStore === 'function') window.switchMapModeStore(val);
+        if (typeof updateStickPlaceholders === 'function') updateStickPlaceholders(val);
         if (typeof window.syncUnifiedGyroFineUI === 'function') window.syncUnifiedGyroFineUI();
         if (typeof updateFilterUI === 'function') updateFilterUI();
 
-        // 🟢 가상 패드(스틱/네이티브) 모드에서는 DPI 슬라이더를 회색 잠금 + 1600 임시 표기 (저장값 보존)
+        const lockMouseCards = isStickGyroMode;
         const dpiRangeEl = document.getElementById('i-dpi');
         const dpiNumEl = document.getElementById('v-dpi');
         if (dpiRangeEl && dpiNumEl) {
             if (lockMouseCards) {
-                dpiRangeEl.value = 1600;
-                dpiNumEl.value = 1600;
-                dpiRangeEl.disabled = true;
-                dpiNumEl.disabled = true;
-                dpiRangeEl.style.opacity = '0.3';
-                dpiNumEl.style.opacity = '0.3';
-                dpiRangeEl.style.pointerEvents = 'none';
-                dpiNumEl.style.pointerEvents = 'none';
+                dpiRangeEl.value = 1600; dpiNumEl.value = 1600;
+                dpiRangeEl.disabled = true; dpiNumEl.disabled = true;
+                dpiRangeEl.style.opacity = '0.3'; dpiNumEl.style.opacity = '0.3';
+                dpiRangeEl.style.pointerEvents = 'none'; dpiNumEl.style.pointerEvents = 'none';
             } else {
                 const savedDpi = ipcRenderer.sendSync('get-init')?.CONFIG?.DPI ?? 1600;
-                dpiRangeEl.value = savedDpi;
-                dpiNumEl.value = savedDpi;
-                dpiRangeEl.disabled = false;
-                dpiNumEl.disabled = false;
-                dpiRangeEl.style.opacity = '1';
-                dpiNumEl.style.opacity = '1';
-                dpiRangeEl.style.pointerEvents = 'auto';
-                dpiNumEl.style.pointerEvents = 'auto';
+                dpiRangeEl.value = savedDpi; dpiNumEl.value = savedDpi;
+                dpiRangeEl.disabled = false; dpiNumEl.disabled = false;
+                dpiRangeEl.style.opacity = '1'; dpiNumEl.style.opacity = '1';
+                dpiRangeEl.style.pointerEvents = 'auto'; dpiNumEl.style.pointerEvents = 'auto';
             }
         }
-        
 
-// 🟢 Virtual DualSense Haptic Bridge 카드는 DSE_VIRTUAL 모드일 때만 활성화
         const dsBridgeCard = document.getElementById('ds-bridge-card');
         if (dsBridgeCard) {
             const isDseMode = (val === 'DSE_VIRTUAL');
@@ -1319,12 +1366,15 @@ function tab(t) {
     if(document.getElementById('view-arcade')) document.getElementById('view-arcade').style.display = (t === 'arcade') ? 'block' : 'none';
         const targetCtrlCard = document.getElementById('target-controller-card');
     if (targetCtrlCard) {
+        const gyroHalfWrap = document.getElementById('c-gyro-half-scale')?.closest('label');
         if (t === 'arcade') {
             const arcAnchor = document.getElementById('arcade-out-panel');
             if (arcAnchor) arcAnchor.insertAdjacentElement('afterend', targetCtrlCard);
+            if (gyroHalfWrap) gyroHalfWrap.style.display = 'none';
         } else if (t === 'dash') {
             const dashAnchor = document.getElementById('vds4-panel');
             if (dashAnchor) dashAnchor.insertAdjacentElement('afterend', targetCtrlCard);
+            if (gyroHalfWrap) gyroHalfWrap.style.display = 'flex';
         }
     }
 
@@ -1473,7 +1523,7 @@ function updateFilterUI() {
 
     [aeJitter, aeRumble].forEach(el => {
         if (!el) return;
-        const subOn = isAE && !isNativeDse;
+        const subOn = isAE;
         el.style.opacity = subOn ? '1' : '0.3';
         el.style.pointerEvents = subOn ? 'auto' : 'none';
         el.style.filter = subOn ? 'none' : 'grayscale(100%)';
@@ -1546,9 +1596,6 @@ window.addEventListener('DOMContentLoaded', () => {
                 dseGyroModeDesc.innerText = "* 자이로를 8비트 우스틱으로 변환하여 모든 패드 지원 게임에서 사용합니다.";
             }
 
-        }
-        if (nativeAntiBox) {
-            nativeAntiBox.style.display = (mode === 'NATIVE') ? 'block' : 'none';
         }
         const currentOutMode = document.getElementById('i-out-mode')?.value || 'KEYMOUSE';
         if (typeof window.updateOutModeUI === 'function') {
@@ -3381,7 +3428,10 @@ window.addEventListener('DOMContentLoaded', () => {
         { rid: 'i-m-f-full', nid: 'v-m-f-full', key: 'M_FILTER_FULL' },
         { rid: 'i-m-f-off', nid: 'v-m-f-off', key: 'M_FILTER_OFF' },
         { rid: 'i-m-min-wt', nid: 'v-m-min-wt', key: 'M_MIN_WEIGHT' },
-        { rid: 'i-m-stab-pw', nid: 'v-m-stab-pw', key: 'M_STAB_POWER' }
+        { rid: 'i-m-stab-pw', nid: 'v-m-stab-pw', key: 'M_STAB_POWER' },
+        { rid: 'i-m-cdamp-ypct', nid: 'v-m-cdamp-ypct', key: 'M_CDAMP_Y_PCT' },
+        { rid: 'i-m-cdamp-xpct', nid: 'v-m-cdamp-xpct', key: 'M_CDAMP_X_PCT' },
+        { rid: 'i-m-cdamp-ms', nid: 'v-m-cdamp-ms', key: 'M_CDAMP_MS' }
     ];
 
 
@@ -3466,6 +3516,50 @@ window.addEventListener('DOMContentLoaded', () => {
         }
     };
     window.applyMouseSpaceUI = applyMouseSpaceUI;
+        const mCdampEn = document.getElementById('c-m-cdamp-enable');
+    const mCdampBox = document.getElementById('m-cdamp-container');
+    const mCdampRel = document.getElementById('c-m-cdamp-rel');
+    const mCdampBtns = ['c-m-cdamp-l', 'c-m-cdamp-r', 'c-m-cdamp-m', 'c-m-cdamp-s1', 'c-m-cdamp-s2']
+        .map(id => document.getElementById(id));
+
+    const getMouseCdampMask = () => {
+        let mask = 0;
+        mCdampBtns.forEach((cb, idx) => { if (cb && cb.checked) mask |= (1 << idx); });
+        return mask;
+    };
+    window.getMouseCdampMask = getMouseCdampMask;
+
+    const applyMouseCdampUI = (en, mask, rel) => {
+        if (mCdampEn) mCdampEn.checked = !!en;
+        if (mCdampRel) mCdampRel.checked = !!rel;
+        const m = (mask !== undefined && mask !== null) ? Number(mask) : 31;
+        mCdampBtns.forEach((cb, idx) => { if (cb) cb.checked = ((m & (1 << idx)) !== 0); });
+        if (mCdampBox) {
+            mCdampBox.style.opacity = en ? '1' : '0.3';
+            mCdampBox.style.pointerEvents = en ? 'auto' : 'none';
+        }
+    };
+    window.applyMouseCdampUI = applyMouseCdampUI;
+
+    applyMouseCdampUI(cfg.M_CDAMP_ENABLE === true, cfg.M_CDAMP_MASK ?? 31, cfg.M_CDAMP_RELEASE === true);
+
+    if (mCdampEn) {
+        mCdampEn.addEventListener('change', (e) => {
+            applyMouseCdampUI(e.target.checked, getMouseCdampMask(), mCdampRel?.checked);
+            ipcRenderer.send('update-mouse-tuning', { M_CDAMP_ENABLE: e.target.checked });
+        });
+    }
+    if (mCdampRel) {
+        mCdampRel.addEventListener('change', (e) => {
+            ipcRenderer.send('update-mouse-tuning', { M_CDAMP_RELEASE: e.target.checked });
+        });
+    }
+    mCdampBtns.forEach(cb => {
+        if (cb) cb.addEventListener('change', () => {
+            ipcRenderer.send('update-mouse-tuning', { M_CDAMP_MASK: getMouseCdampMask() });
+        });
+    });
+
     if (mSpaceEl) {
         const initMSpace = cfg.M_SPACE_MODE || 'LOCAL';
         mSpaceEl.value = initMSpace;
@@ -4951,9 +5045,7 @@ window.addEventListener('DOMContentLoaded', () => {
             // 🟢 바닥 파인튜닝 적용 (NATIVE 모드는 LUT 미사용이므로 건너뜀 / Raw Bypass일 때만 512 자동 전환)
             const outMode = document.getElementById('i-out-mode')?.value || 'KEYMOUSE';
             const dseGyroMode = document.getElementById('i-dse-gyro-mode')?.value || 'STICK';
-            const isNativeDse = (outMode === 'DSE_VIRTUAL' && dseGyroMode === 'NATIVE');
-
-            if (shouldApplyFine && !isNativeDse) {
+            if (shouldApplyFine) {
                 const ft = getFineTuningCalc();
                 const isVirtual = (outMode === 'DSE_VIRTUAL' || outMode === 'X360_VIRTUAL') && (outMode === 'X360_VIRTUAL' || dseGyroMode === 'STICK');
 
@@ -5452,7 +5544,13 @@ window.addEventListener('DOMContentLoaded', () => {
             M_MICRO_Y: 1.0,
             M_CAP_X: 20.0,
             M_CAP_Y: 1.0,
-            M_ACCEL_WEIGHT: 1.0
+            M_ACCEL_WEIGHT: 1.0,
+            M_CDAMP_ENABLE: false,
+            M_CDAMP_X_PCT: 0,
+            M_CDAMP_Y_PCT: 80,
+            M_CDAMP_MS: 15,
+            M_CDAMP_MASK: 31,
+            M_CDAMP_RELEASE: false
         },
         keymap: {
             enabled: false,
@@ -5473,7 +5571,13 @@ window.addEventListener('DOMContentLoaded', () => {
         M_FILTER_FULL: parseFloat(document.getElementById('v-m-f-full')?.value ?? '0') || 0,
         M_FILTER_OFF: parseFloat(document.getElementById('v-m-f-off')?.value ?? '0') || 0,
         M_MIN_WEIGHT: parseFloat(document.getElementById('v-m-min-wt')?.value ?? '0') || 0,
-        M_STAB_POWER: parseFloat(document.getElementById('v-m-stab-pw')?.value ?? '0') || 0
+        M_STAB_POWER: parseFloat(document.getElementById('v-m-stab-pw')?.value ?? '0') || 0,
+        M_CDAMP_ENABLE: document.getElementById('c-m-cdamp-enable')?.checked === true,
+        M_CDAMP_X_PCT: parseFloat(document.getElementById('v-m-cdamp-xpct')?.value ?? '0') || 0,
+        M_CDAMP_Y_PCT: parseFloat(document.getElementById('v-m-cdamp-ypct')?.value ?? '80') || 0,
+        M_CDAMP_MS: parseFloat(document.getElementById('v-m-cdamp-ms')?.value ?? '15') || 15,
+        M_CDAMP_MASK: (typeof window.getMouseCdampMask === 'function') ? window.getMouseCdampMask() : 31,
+        M_CDAMP_RELEASE: document.getElementById('c-m-cdamp-rel')?.checked === true
     });
 
     const applyTuningToUI = (t) => {
@@ -5494,6 +5598,12 @@ window.addEventListener('DOMContentLoaded', () => {
         setPair('i-m-f-off', 'v-m-f-off', t.M_FILTER_OFF ?? 0);
         setPair('i-m-min-wt', 'v-m-min-wt', t.M_MIN_WEIGHT ?? 0);
         setPair('i-m-stab-pw', 'v-m-stab-pw', t.M_STAB_POWER ?? 0);
+        setPair('i-m-cdamp-ypct', 'v-m-cdamp-ypct', t.M_CDAMP_Y_PCT ?? 80);
+        setPair('i-m-cdamp-xpct', 'v-m-cdamp-xpct', t.M_CDAMP_X_PCT ?? 0);
+        setPair('i-m-cdamp-ms', 'v-m-cdamp-ms', t.M_CDAMP_MS ?? 15);
+        if (typeof window.applyMouseCdampUI === 'function') {
+            window.applyMouseCdampUI(t.M_CDAMP_ENABLE === true, t.M_CDAMP_MASK ?? 31, t.M_CDAMP_RELEASE === true);
+        }
     };
 
     // 초기 프로필 로드 (기존 단일 설정 유저 자동 마이그레이션)
@@ -6325,7 +6435,10 @@ window.addEventListener('DOMContentLoaded', async () => {
         setPair('i-dse-gyro-mode', null, cfg.DSE_GYRO_MODE || 'STICK');
         setPair('i-native-gyro-sens', 'v-native-gyro-sens', cfg.NATIVE_GYRO_SENS ?? 1.0);
         setPair('i-native-gyro-ys', 'v-native-gyro-ys', cfg.NATIVE_GYRO_Y_SCALE ?? 1.0);
+        setPair('i-native-gdz', 'v-native-gdz', cfg.NATIVE_GYRO_DEADZONE ?? 0.0);
         setPair('i-native-gyro-anti-dz', 'v-native-gyro-anti-dz', cfg.NATIVE_GYRO_ANTI_DEADZONE ?? 0.0);
+        setPair('c-native-1to1-lock', null, cfg.NATIVE_1TO1_LOCK !== false);
+        setPair('c-dsu-udp-enable', null, cfg.DSU_UDP_ENABLE === true);
         setPair('i-vds4-sens', 'v-vds4-sens', cfg.DS4_SENSITIVITY ?? 20.0);
         setPair('i-rs-anti', 'v-rs-anti', cfg.RS_ANTI_DEADZONE ?? 0.0);
         setPair('i-vds4-anti-dz', 'v-vds4-anti-dz', cfg.RS_ANTI_DEADZONE ?? 0.0);

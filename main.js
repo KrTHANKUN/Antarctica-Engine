@@ -10,6 +10,239 @@ const koffi = require('koffi');
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
+const dgram = require('dgram');
+
+// ==========================================
+// 🟢 [AE Native] Cemuhook DSU UDP 서버 (127.0.0.1:26760, Zero-GC)
+// ==========================================
+const DSU_PORT = 26760;
+const DSU_SERVER_ID = 0xAE202601;
+const DSU_MAC = [0xAE, 0x00, 0x00, 0x00, 0x00, 0x01];
+const DSU_CRC_TABLE = new Uint32Array(256);
+for (let i = 0; i < 256; i++) {
+    let c = i;
+    for (let j = 0; j < 8; j++) c = (c & 1) ? (0xEDB88320 ^ (c >>> 1)) : (c >>> 1);
+    DSU_CRC_TABLE[i] = c >>> 0;
+}
+function dsuCrc32(buf) {
+    let crc = 0xFFFFFFFF;
+    for (let i = 0; i < buf.length; i++) {
+        crc = DSU_CRC_TABLE[(crc ^ buf[i]) & 0xFF] ^ (crc >>> 8);
+    }
+    return (~crc) >>> 0;
+}
+function finalizeDsuPacket(buf) {
+    buf.writeUInt32LE(0, 8);
+    buf.writeUInt32LE(dsuCrc32(buf), 8);
+}
+
+let dsuServer = null;
+let dsuState = 'OFF'; // 'OFF' | 'READY' | 'STREAMING' | 'PORT_BUSY'
+const dsuClients = new Map();
+const dsuBufRing = Array.from({ length: 4 }, () => Buffer.alloc(100));
+let dsuBufRingIdx = 0;
+
+function broadcastDsuStatus() {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('dsu-udp-status', {
+            state: dsuState,
+            clients: dsuClients.size,
+            port: DSU_PORT
+        });
+    }
+}
+
+function writeDsuSharedInfo(buf, slot, connected) {
+    buf.writeUInt8(slot, 20);
+    buf.writeUInt8(connected ? 2 : 0, 21); // 2=Connected
+    buf.writeUInt8(connected ? 2 : 0, 22); // 2=Full Gyro
+    buf.writeUInt8(connected ? 1 : 0, 23); // 1=USB
+    for (let i = 0; i < 6; i++) buf.writeUInt8(connected ? DSU_MAC[i] : 0, 24 + i);
+    buf.writeUInt8(connected ? 0x05 : 0x00, 30); // 0x05=Full
+}
+
+function startDsuServer() {
+    if (dsuServer) return;
+    try {
+        const sock = dgram.createSocket('udp4');
+        sock.on('error', (err) => {
+            console.warn(`⚠️ [DSU UDP] 소켓 오류 (${err.code || err.message})`);
+            dsuState = (err.code === 'EADDRINUSE') ? 'PORT_BUSY' : 'OFF';
+            try { sock.close(); } catch (e) {}
+            if (dsuServer === sock) dsuServer = null;
+            dsuClients.clear();
+            broadcastDsuStatus();
+        });
+        sock.on('listening', () => {
+            dsuState = 'READY';
+            console.log(`📡 [DSU UDP] Cemuhook 서버 가동 (127.0.0.1:${DSU_PORT})`);
+            broadcastDsuStatus();
+        });
+        sock.on('message', (msg, rinfo) => {
+            if (msg.length < 20 || msg.toString('ascii', 0, 4) !== 'DSUC') return;
+            const msgType = msg.readUInt32LE(16);
+            const padAttached = !!(controller && SDL_GameControllerGetAttached(controller) === 1);
+
+            if (msgType === 0x100000) {
+                const resp = Buffer.alloc(22);
+                resp.write('DSUS', 0, 4, 'ascii');
+                resp.writeUInt16LE(1001, 4);
+                resp.writeUInt16LE(6, 6);
+                resp.writeUInt32LE(DSU_SERVER_ID, 12);
+                resp.writeUInt32LE(0x100000, 16);
+                resp.writeUInt16LE(1001, 20);
+                finalizeDsuPacket(resp);
+                sock.send(resp, rinfo.port, rinfo.address);
+            } else if (msgType === 0x100001 && msg.length >= 24) {
+                const cnt = Math.min(4, Math.max(0, msg.readInt32LE(20)));
+                for (let i = 0; i < cnt && (24 + i) < msg.length; i++) {
+                    const slot = msg.readUInt8(24 + i);
+                    const resp = Buffer.alloc(32);
+                    resp.write('DSUS', 0, 4, 'ascii');
+                    resp.writeUInt16LE(1001, 4);
+                    resp.writeUInt16LE(16, 6);
+                    resp.writeUInt32LE(DSU_SERVER_ID, 12);
+                    resp.writeUInt32LE(0x100001, 16);
+                    writeDsuSharedInfo(resp, slot, slot === 0 && padAttached);
+                    resp.writeUInt8(0, 31);
+                    finalizeDsuPacket(resp);
+                    sock.send(resp, rinfo.port, rinfo.address);
+                }
+            } else if (msgType === 0x100002 && msg.length >= 28) {
+                const key = `${rinfo.address}:${rinfo.port}`;
+                const existing = dsuClients.get(key);
+                if (existing) {
+                    existing.lastSeen = Date.now();
+                } else {
+                    dsuClients.set(key, { address: rinfo.address, port: rinfo.port, lastSeen: Date.now(), pktNum: 0 });
+                    if (dsuState !== 'STREAMING') {
+                        dsuState = 'STREAMING';
+                        broadcastDsuStatus();
+                    }
+                }
+            }
+        });
+        sock.bind(DSU_PORT, '127.0.0.1');
+        dsuServer = sock;
+    } catch (e) {
+        dsuState = 'OFF';
+        broadcastDsuStatus();
+    }
+}
+
+function stopDsuServer() {
+    dsuClients.clear();
+    if (dsuServer) {
+        try { dsuServer.close(); } catch (e) {}
+        dsuServer = null;
+    }
+    if (dsuState !== 'OFF') {
+        dsuState = 'OFF';
+        broadcastDsuStatus();
+    }
+}
+
+function syncDsuServerState() {
+    const inPad = (currentAppMode === 'PAD' || currentAppMode === 'VIRTUAL');
+    const outM = CONFIG.OUTPUT_MODE || 'KEYMOUSE';
+    const dseM = CONFIG.DSE_GYRO_MODE || (CONFIG.NATIVE_GYRO_PASSTHROUGH ? 'NATIVE' : 'STICK');
+    const needDsu = inPad && (outM === 'DSU_UDP' || (outM === 'DSE_VIRTUAL' && dseM === 'NATIVE' && CONFIG.DSU_UDP_ENABLE === true));
+    if (needDsu) startDsuServer();
+    else stopDsuServer();
+}
+
+function sendDsuMotionFrame(tickNow, filtX, filtY, filtZ, lsX, lsY, rsX, rsY, l2Axis, r2Axis, f0Touch, f0X, f0Y, f1Touch, f1X, f1Y) {
+    if (!dsuServer || dsuClients.size === 0 || !controller) return;
+    const now = Date.now();
+    let pruned = false;
+    for (const [k, c] of dsuClients.entries()) {
+        if (now - c.lastSeen > 5000) { dsuClients.delete(k); pruned = true; }
+    }
+    if (dsuClients.size === 0) {
+        if (pruned && dsuState === 'STREAMING') { dsuState = 'READY'; broadcastDsuStatus(); }
+        return;
+    }
+
+    const buf = dsuBufRing[dsuBufRingIdx++ & 3];
+    buf.fill(0);
+    buf.write('DSUS', 0, 4, 'ascii');
+    buf.writeUInt16LE(1001, 4);
+    buf.writeUInt16LE(84, 6);
+    buf.writeUInt32LE(DSU_SERVER_ID, 12);
+    buf.writeUInt32LE(0x100002, 16);
+    writeDsuSharedInfo(buf, 0, true);
+    buf.writeUInt8(1, 31);
+
+    const bShare = SDL_GameControllerGetButton(controller, 4) === 1;
+    const bOpt   = SDL_GameControllerGetButton(controller, 6) === 1;
+    const bL3    = SDL_GameControllerGetButton(controller, 7) === 1;
+    const bR3    = SDL_GameControllerGetButton(controller, 8) === 1;
+    const bL1    = SDL_GameControllerGetButton(controller, 9) === 1;
+    const bR1    = SDL_GameControllerGetButton(controller, 10) === 1;
+    const bUp    = SDL_GameControllerGetButton(controller, 11) === 1;
+    const bDown  = SDL_GameControllerGetButton(controller, 12) === 1;
+    const bLeft  = SDL_GameControllerGetButton(controller, 13) === 1;
+    const bRight = SDL_GameControllerGetButton(controller, 14) === 1;
+    const bCross = getPadButton(0) === 1;
+    const bCirc  = getPadButton(1) === 1;
+    const bSq    = getPadButton(2) === 1;
+    const bTri   = getPadButton(3) === 1;
+    const bPS    = SDL_GameControllerGetButton(controller, 5) === 1;
+    const bTouch = SDL_GameControllerGetButton(controller, 20) === 1;
+    const l2u8   = clamp8Bit((l2Axis / 32767.0) * 255.0);
+    const r2u8   = clamp8Bit((r2Axis / 32767.0) * 255.0);
+
+    let btn1 = 0;
+    if (bShare) btn1 |= 0x01; if (bL3) btn1 |= 0x02; if (bR3) btn1 |= 0x04; if (bOpt) btn1 |= 0x08;
+    if (bUp) btn1 |= 0x10; if (bRight) btn1 |= 0x20; if (bDown) btn1 |= 0x40; if (bLeft) btn1 |= 0x80;
+    let btn2 = 0;
+    if (l2u8 > 10) btn2 |= 0x01; if (r2u8 > 10) btn2 |= 0x02; if (bL1) btn2 |= 0x04; if (bR1) btn2 |= 0x08;
+    if (bTri) btn2 |= 0x10; if (bCirc) btn2 |= 0x20; if (bCross) btn2 |= 0x40; if (bSq) btn2 |= 0x80;
+
+    buf.writeUInt8(btn1, 36);
+    buf.writeUInt8(btn2, 37);
+    buf.writeUInt8(bPS ? 1 : 0, 38);
+    buf.writeUInt8(bTouch ? 1 : 0, 39);
+    buf.writeUInt8(clamp8Bit(128.0 + (lsX / 32767.0) * 127.0), 40);
+    buf.writeUInt8(clamp8Bit(128.0 - (lsY / 32767.0) * 127.0), 41);
+    buf.writeUInt8(clamp8Bit(128.0 + (rsX / 32767.0) * 127.0), 42);
+    buf.writeUInt8(clamp8Bit(128.0 - (rsY / 32767.0) * 127.0), 43);
+
+    buf.writeUInt8(bLeft ? 255 : 0, 44);  buf.writeUInt8(bDown ? 255 : 0, 45);
+    buf.writeUInt8(bRight ? 255 : 0, 46); buf.writeUInt8(bUp ? 255 : 0, 47);
+    buf.writeUInt8(bSq ? 255 : 0, 48);    buf.writeUInt8(bCross ? 255 : 0, 49);
+    buf.writeUInt8(bCirc ? 255 : 0, 50);  buf.writeUInt8(bTri ? 255 : 0, 51);
+    buf.writeUInt8(bR1 ? 255 : 0, 52);    buf.writeUInt8(bL1 ? 255 : 0, 53);
+    buf.writeUInt8(r2u8, 54);             buf.writeUInt8(l2u8, 55);
+
+    if (f0Touch) {
+        buf.writeUInt8(1, 56); buf.writeUInt8(0, 57);
+        buf.writeUInt16LE(Math.round(f0X * 1919), 58); buf.writeUInt16LE(Math.round(f0Y * 1079), 60);
+    }
+    if (f1Touch) {
+        buf.writeUInt8(1, 62); buf.writeUInt8(1, 63);
+        buf.writeUInt16LE(Math.round(f1X * 1919), 64); buf.writeUInt16LE(Math.round(f1Y * 1079), 66);
+    }
+
+    buf.writeBigUInt64LE(BigInt(Math.round(tickNow * 1000)), 68);
+    // 🟢 Cemuhook 표준 좌표계 (Accel: G, Gyro: deg/s)
+    const invG = 1.0 / 9.80665;
+    buf.writeFloatLE(hasAccelSensor ? (-accelValues[0] * invG) : 0.0, 76);
+    buf.writeFloatLE(hasAccelSensor ? (-accelValues[1] * invG) : -1.0, 80);
+    buf.writeFloatLE(hasAccelSensor ? (-accelValues[2] * invG) : 0.0, 84);
+    buf.writeFloatLE(filtX, 88);   // Pitch (+Up)
+    buf.writeFloatLE(-filtY, 92);  // Yaw (+CW/Right)
+    buf.writeFloatLE(-filtZ, 96);  // Roll (+CW/Right)
+
+    for (const c of dsuClients.values()) {
+        buf.writeUInt32LE((c.pktNum++) >>> 0, 32);
+        finalizeDsuPacket(buf);
+        dsuServer.send(buf, c.port, c.address);
+    }
+}
+
+ipcMain.handle('get-dsu-status', () => ({ state: dsuState, clients: dsuClients.size, port: DSU_PORT }));
+
 const {
     SerialPort
 } = require('serialport');
@@ -58,6 +291,11 @@ function supportsExtendedTuningPacket() {
 function supportsMouseSpacePacket() {
     if (!mouseFwInfo.verified) return false;
     return (mouseFwInfo.major * 100 + mouseFwInfo.minor) >= 110;
+}
+
+function supportsMouseClickDampPacket() {
+    if (!mouseFwInfo.verified) return false;
+    return (mouseFwInfo.major > 1) || (mouseFwInfo.major === 1 && mouseFwInfo.minor >= 166);
 }
 
 function getBundledMouseFirmware() {
@@ -752,6 +990,7 @@ ipcMain.on('switch-mode', (event, mode) => {
         }
         connectToViiper('HOME'); 
     }
+    syncDsuServerState();
 });
 
 // [통합 서버 관리자] 극한으로 심플해진 기동 엔진 (재시작 시 1번만 실행됨)
@@ -981,6 +1220,13 @@ let CONFIG = {
     M_ANGLE_SNAP: 0.0,
     M_SPACE_MODE: "LOCAL",
     M_VEC_STRENGTH: 0.35,
+    M_CDAMP_ENABLE: false,
+    M_CDAMP_X_PCT: 0,
+    M_CDAMP_Y_PCT: 80,
+    M_CDAMP_MS: 15,
+    M_CDAMP_MASK: 31,
+    M_CDAMP_RELEASE: false,
+
     M_FRICTION: 0.0,
     M_SMOOTHING: 0.3,
     HW_GATE: 0.0,
@@ -1061,7 +1307,11 @@ let CONFIG = {
     DSE_GYRO_MODE: "STICK",
     NATIVE_GYRO_SENS: 1.0,
     NATIVE_GYRO_Y_SCALE: 1.0,
+    NATIVE_GYRO_DEADZONE: 0.0,
     NATIVE_GYRO_ANTI_DEADZONE: 0.0,
+    NATIVE_1TO1_LOCK: true,
+    DSU_UDP_ENABLE: false,
+
     GYRO_ANTI_DEADZONE: 3.5,
     
     // 🎯 [자이로 마우스 & PC 엔진 출고값: AE 필터 ON + 수치 0 / LUT Bypass]
@@ -2623,7 +2873,18 @@ let erSlowScore = 0;
 let rumbleActivePeak = 0.0;
 let rumbleDampEnv = 0.0;
 let gyroVecUx = 0, gyroVecUy = 0, gyroVecZeroMs = 0, gyroVecConf = 0;
-let nativeLpfX = 0, nativeLpfY = 0, nativeLpfZ = 0, nativeAeSpeedRef = 0;
+let nativeTankX = 0, nativeTankY = 0, nativeTankZ = 0, nativeAeSpeedRef = 0, nativeZeroMs = 0;
+let natVecUx = 0, natVecUy = 0, natVecUz = 0, natVecZeroMs = 0, natVecConf = 0;
+let natErVx = 0, natErVy = 0, natErVz = 0, natErMag = 0, natErSlow = 0;
+let natLastDirX = 0, natLastDirY = 0, natLastDirZ = 0, natLastSpd = 0;
+
+function resetNative3dState() {
+    nativeTankX = 0; nativeTankY = 0; nativeTankZ = 0; nativeAeSpeedRef = 0; nativeZeroMs = 0;
+    natVecUx = 0; natVecUy = 0; natVecUz = 0; natVecZeroMs = 0; natVecConf = 0;
+    natErVx = 0; natErVy = 0; natErVz = 0; natErMag = 0; natErSlow = 0;
+    natLastDirX = 0; natLastDirY = 0; natLastDirZ = 0; natLastSpd = 0;
+}
+
 let dsePrevSignX = 0;
 let dsePrevSignY = 0;
 let ds4RcLpfX = 0.0;
@@ -2670,7 +2931,8 @@ function saveSettings(sync = false) {
 const PAD_PROFILE_IDS = ['P1', 'P2', 'P3', 'P4', 'P5', 'P6'];
 const PAD_PROFILE_CONFIG_KEYS = [
     'OUTPUT_MODE', 'DSE_GYRO_MODE', 'NATIVE_GYRO_PASSTHROUGH',
-    'NATIVE_GYRO_SENS', 'NATIVE_GYRO_Y_SCALE', 'NATIVE_GYRO_ANTI_DEADZONE',
+    'NATIVE_GYRO_SENS', 'NATIVE_GYRO_Y_SCALE', 'NATIVE_GYRO_DEADZONE', 'NATIVE_GYRO_ANTI_DEADZONE',
+    'NATIVE_1TO1_LOCK', 'DSU_UDP_ENABLE',
     'MODE', 'BUTTON_TYPE', 'BUTTON_ID', 'TRIGGER_THRESHOLD',
     'GYRO_SPACE', 'MOUSE_X_SRC', 'MOUSE_Y_SRC', 'INVERT_X', 'INVERT_Y',
     'STICK_DISABLES_GYRO', 'STICK_OFF_THRESHOLD', 'USE_STICK_MOUSE', 'STICK_SENS',
@@ -3088,8 +3350,9 @@ ipcMain.handle('switch-pad-profile', (e, { nextId, currentKeymap }) => {
 
     releaseAllMappedKeys();
     accX = 0; accY = 0;
-    nativeLpfX = 0; nativeLpfY = 0; nativeLpfZ = 0; nativeAeSpeedRef = 0;
+    resetNative3dState();
     dsePrevSignX = 0; dsePrevSignY = 0;
+    syncDsuServerState();
     saveSettings();
 
     return {
@@ -3203,8 +3466,11 @@ ipcMain.on('update-config', (e, data) => {
         releaseAllMappedKeys();
         accX = 0;
         accY = 0;
-        nativeLpfX = 0; nativeLpfY = 0; nativeLpfZ = 0; nativeAeSpeedRef = 0;
+        resetNative3dState();
         dsePrevSignX = 0; dsePrevSignY = 0;
+    }
+    if (data.hasOwnProperty('DSE_GYRO_MODE') || data.hasOwnProperty('DSU_UDP_ENABLE') || data.hasOwnProperty('OUTPUT_MODE')) {
+        syncDsuServerState();
     }
 
     if (
@@ -3425,6 +3691,16 @@ function sendMousePacketToDongle() {
         const vecStr = Math.min(85, Math.max(0, Math.round((Number(CONFIG.M_VEC_STRENGTH) || 0.0) * 100)));
         finalOutPacket = Buffer.concat([packet, Buffer.from([0x5F, spaceMode, vecStr])]);
     }
+        if (supportsMouseClickDampPacket()) {
+        const cdEn = CONFIG.M_CDAMP_ENABLE ? 1 : 0;
+        const cdX = Math.min(100, Math.max(0, Math.round(Number(CONFIG.M_CDAMP_X_PCT) || 0)));
+        const cdY = Math.min(100, Math.max(0, Math.round(Number(CONFIG.M_CDAMP_Y_PCT) || 0)));
+        const cdMs = Math.min(200, Math.max(5, Math.round(Number(CONFIG.M_CDAMP_MS) || 15)));
+        const cdMask = (Number(CONFIG.M_CDAMP_MASK ?? 31) & 0x1F);
+        const cdRel = CONFIG.M_CDAMP_RELEASE ? 1 : 0;
+        finalOutPacket = Buffer.concat([finalOutPacket, Buffer.from([0x63, cdEn, cdX, cdY, cdMs, cdMask, cdRel])]);
+    }
+
 
     mousePort.write(finalOutPacket, (err) => {
         isMouseWriting = false;
@@ -4377,7 +4653,7 @@ function restartEngineLoop() {
             btnYDampPrevMask = 0;
             btnYDampRemainMs = 0;
             btnYDampInitialized = false;
-            nativeLpfX = 0; nativeLpfY = 0; nativeLpfZ = 0; nativeAeSpeedRef = 0;
+            resetNative3dState();
             dsePrevSignX = 0;
             dsePrevSignY = 0;
             ds4RcLpfX = 0.0;
@@ -4818,6 +5094,14 @@ function restartEngineLoop() {
         if (CONFIG.STICK_DISABLES_GYRO && stickActive) {
             gyroEnabled = false;
         }
+                const dseGyroModePre = (outMode === "DSE_VIRTUAL")
+            ? (CONFIG.DSE_GYRO_MODE || (CONFIG.NATIVE_GYRO_PASSTHROUGH ? "NATIVE" : "STICK"))
+            : "STICK";
+        const isNativeModePre = (outMode === "DSU_UDP") || (outMode === "DSE_VIRTUAL" && dseGyroModePre === "NATIVE");
+        if (!isArcadeMode && isNativeModePre && CONFIG.NATIVE_1TO1_LOCK === true) {
+            gyroEnabled = true;
+        }
+
 
         // 🟢 자이로 ON/OFF 전환 시 AE 필터 + 가상패드 오버플로우/소수점 잔상까지 일괄 초기화
         if (gyroEnabled !== prevEnabled) {
@@ -4838,7 +5122,7 @@ function restartEngineLoop() {
             if (!gyroEnabled) btnYDampRemainMs = 0;
             erFastVx = 0; erFastVy = 0; erFastMag = 0;
             gyroVecUx = 0; gyroVecUy = 0; gyroVecZeroMs = 0; gyroVecConf = 0;
-            nativeLpfX = 0; nativeLpfY = 0; nativeLpfZ = 0; nativeAeSpeedRef = 0;
+            resetNative3dState();
             dsePrevSignX = 0;
             dsePrevSignY = 0;
             ds4RcLpfX = 0.0;
@@ -4885,7 +5169,10 @@ function restartEngineLoop() {
         const dseGyroMode = (outMode === "DSE_VIRTUAL")
             ? (CONFIG.DSE_GYRO_MODE || (CONFIG.NATIVE_GYRO_PASSTHROUGH ? "NATIVE" : "STICK"))
             : "STICK";
-        const isNativeGyroDirect = (outMode === "DSE_VIRTUAL" && dseGyroMode === "NATIVE");
+        const isDsuOnlyMode = (outMode === "DSU_UDP");
+        const isNativeGyroDirect = isDsuOnlyMode || (outMode === "DSE_VIRTUAL" && dseGyroMode === "NATIVE");
+        let natSendGx = 0, natSendGy = 0, natSendGz = 0;
+        let natSendAx = 0, natSendAy = 8192, natSendAz = 0;
         const isDseAeMouseHybrid = (outMode === "DSE_VIRTUAL" && dseGyroMode === "AE_MOUSE");
         const isDseMouseHybrid = (outMode === "DSE_VIRTUAL" && (dseGyroMode === "MOUSE" || dseGyroMode === "AE_MOUSE"));
         const isStickRateOutput = (isVirtualPad && !isDseMouseHybrid);
@@ -5118,10 +5405,304 @@ function restartEngineLoop() {
             btnYDampRemainMs = 0;
         }
 
+        let rumbleBoost = 0.0;
+        if (CONFIG.RUMBLE_DAMP_ENABLE) {
+            if (rumbleActivePeak > rumbleDampEnv) {
+                rumbleDampEnv = rumbleActivePeak;
+            } else if (rumbleDampEnv > 0.0) {
+                rumbleDampEnv *= Math.exp(-dt / 65.0);
+                if (rumbleDampEnv < 0.005) rumbleDampEnv = 0.0;
+            }
+            const rawRStr = Number(CONFIG.RUMBLE_DAMP_STRENGTH);
+            const rStr = Number.isFinite(rawRStr) ? Math.max(0.0, Math.min(0.30, rawRStr)) : 0.15;
+            rumbleBoost = rStr * rumbleDampEnv;
+        } else {
+            rumbleDampEnv = 0.0;
+        }
+
         if (isNativeGyroDirect) {
-            // 🟢 [네이티브 자이로 직송 패스트패스] AE 필터·파인튜닝·sqrt 연산 전면 스킵
+            if (hasAccelSensor && SDL_GameControllerGetSensorData(controller, 1, accelValues, 3) === 0) {
+                const ACCEL_SCALE = 8192.0 / 9.80665;
+                natSendAx = clamp16Bit(accelValues[0] * ACCEL_SCALE);
+                natSendAy = clamp16Bit(accelValues[1] * ACCEL_SCALE);
+                natSendAz = clamp16Bit(accelValues[2] * ACCEL_SCALE);
+            }
+
+            let outDpsX = 0, outDpsY = 0, outDpsZ = 0;
             if (gyroEnabled) {
                 SDL_GameControllerGetSensorData(controller, 2, gyroValues, 3);
+                const dz0 = (CONFIG.DEADZONES ? CONFIG.DEADZONES[0] : 0) / RAD_TO_DEG;
+                const dz1 = (CONFIG.DEADZONES ? CONFIG.DEADZONES[1] : 0) / RAD_TO_DEG;
+                const dz2 = (CONFIG.DEADZONES ? CONFIG.DEADZONES[2] : 0) / RAD_TO_DEG;
+                const gScale = CONFIG.GYRO_HALF_SCALE ? 0.5 : 1.0;
+
+                let dpsX = applyGyroDeadzone((gyroValues[0] - bias[0]) * gScale, dz0) * RAD_TO_DEG;
+                let dpsY = applyGyroDeadzone((gyroValues[1] - bias[1]) * gScale, dz1) * RAD_TO_DEG;
+                let dpsZ = applyGyroDeadzone((gyroValues[2] - bias[2]) * gScale, dz2) * RAD_TO_DEG;
+
+                // 🟢 [AE Native] 3D 원형 미세 데드존 (S자 스무스 리커버리, 등방성 100% 보존)
+                const natDz = Math.max(0.0, Math.min(5.0, Number(CONFIG.NATIVE_GYRO_DEADZONE) || 0.0));
+                if (natDz > 0.001) {
+                    const mag3d = Math.sqrt(dpsX * dpsX + dpsY * dpsY + dpsZ * dpsZ);
+                    if (mag3d <= natDz) {
+                        dpsX = 0; dpsY = 0; dpsZ = 0;
+                    } else if (mag3d < natDz * 2.0) {
+                        const r = (mag3d - natDz) / natDz;
+                        const smoothR = r * r * (3.0 - 2.0 * r);
+                        dpsX *= smoothR; dpsY *= smoothR; dpsZ *= smoothR;
+                    }
+                }
+
+                dpsX *= yDampMult;
+                dpsY *= xDampMult;
+                dpsZ *= xDampMult;
+
+                // 3DoF Vector Damping (Vectoring 1 & 2)
+                const gVecStr = Math.min(0.85, Math.max(0.0, Number(CALIBRATION.gyroVecDamp) || 0.0));
+                const gVecMode = (Number(CALIBRATION.gyroVecMode) === 2) ? 2 : 1;
+                if (gVecStr > 0.001) {
+                    const vmag = Math.sqrt(dpsX * dpsX + dpsY * dpsY + dpsZ * dpsZ);
+                    const uiVSpd = vmag * NATIVE_UI_SPD_SCALE;
+                    const isMicroStop = (gVecMode === 2) ? (uiVSpd <= 0.05) : (vmag <= 0.01);
+                    if (!isMicroStop && vmag > 0.01) {
+                        natVecZeroMs = 0;
+                        const nx = dpsX / vmag, ny = dpsY / vmag, nz = dpsZ / vmag;
+                        if (natVecUx === 0 && natVecUy === 0 && natVecUz === 0) {
+                            natVecUx = nx; natVecUy = ny; natVecUz = nz;
+                            natVecConf = (gVecMode === 2) ? 0.25 : 1.0;
+                        } else {
+                            const vPar = (dpsX * natVecUx) + (dpsY * natVecUy) + (dpsZ * natVecUz);
+                            const px = natVecUx * vPar, py = natVecUy * vPar, pz = natVecUz * vPar;
+                            const ox = dpsX - px, oy = dpsY - py, oz = dpsZ - pz;
+                            const omag = Math.sqrt(ox * ox + oy * oy + oz * oz);
+                            if (vPar > 0 && omag < vPar * 0.55) {
+                                if (gVecMode === 2) natVecConf += (1.0 - natVecConf) * (1.0 - Math.pow(0.85, dt));
+                                const conf = (gVecMode === 2) ? natVecConf : 1.0;
+                                const ratio = omag / (vPar * 0.55);
+                                const damp = gVecStr * conf * (1.0 - ratio * ratio);
+                                dpsX = px + ox * (1.0 - damp);
+                                dpsY = py + oy * (1.0 - damp);
+                                dpsZ = pz + oz * (1.0 - damp);
+                                const vAlpha = 1.0 - Math.pow(0.88, dt);
+                                natVecUx = natVecUx * (1.0 - vAlpha) + nx * vAlpha;
+                                natVecUy = natVecUy * (1.0 - vAlpha) + ny * vAlpha;
+                                natVecUz = natVecUz * (1.0 - vAlpha) + nz * vAlpha;
+                                const ulen = Math.sqrt(natVecUx * natVecUx + natVecUy * natVecUy + natVecUz * natVecUz);
+                                if (ulen > 0.001) { natVecUx /= ulen; natVecUy /= ulen; natVecUz /= ulen; }
+                            } else {
+                                natVecUx = nx; natVecUy = ny; natVecUz = nz;
+                                natVecConf = (gVecMode === 2) ? 0.25 : 1.0;
+                            }
+                        }
+                    } else {
+                        natVecZeroMs += dt;
+                        if (gVecMode === 2) {
+                            if (natVecZeroMs > 8.0) {
+                                natVecConf *= Math.pow(0.94, dt);
+                                if (natVecConf < 0.02 || natVecZeroMs >= 80.0) { natVecConf = 0; natVecUx = 0; natVecUy = 0; natVecUz = 0; }
+                            }
+                        } else if (natVecZeroMs >= 25.0) {
+                            natVecUx = 0; natVecUy = 0; natVecUz = 0; natVecConf = 0;
+                        }
+                    }
+                } else if (natVecUx !== 0 || natVecUy !== 0 || natVecUz !== 0) {
+                    natVecUx = 0; natVecUy = 0; natVecUz = 0; natVecZeroMs = 0; natVecConf = 0;
+                }
+
+                // 3D 거리보존 탱크 AE Filter + Smart Jitter Adapt + Rumble Damping
+                const dtSec = dt * 0.001;
+                const stepX = dpsX * dtSec, stepY = dpsY * dtSec, stepZ = dpsZ * dtSec;
+                const rawDpsMag = Math.sqrt(dpsX * dpsX + dpsY * dpsY + dpsZ * dpsZ);
+                const uiSpeed = rawDpsMag * NATIVE_UI_SPD_SCALE;
+                let nativeBypassed = false;
+                let jitterBoost = 0.0;
+                let outStepX = stepX, outStepY = stepY, outStepZ = stepZ;
+
+                if (CONFIG.FILTER_MODE === "AE") {
+                    const filterFull = CALIBRATION.filterFull !== undefined ? Number(CALIBRATION.filterFull) : 0.0;
+                    let filterOff = CALIBRATION.filterOff !== undefined ? Number(CALIBRATION.filterOff) : 0.0;
+                    const minWeight = CALIBRATION.minWeight !== undefined ? Number(CALIBRATION.minWeight) : 0.0;
+                    const stabPower = CALIBRATION.stabilizePower !== undefined ? parseFloat(CALIBRATION.stabilizePower) : 0.0;
+                    if (filterOff <= filterFull) filterOff = filterFull + 0.01;
+
+                    const useInstant = CONFIG.JITTER_ADAPT_INSTANT === true;
+                    const useCond = CONFIG.JITTER_ADAPT_COND === true;
+                    if (useInstant || useCond) {
+                        let fastJitter = 0.0;
+                        const stepMag = rawDpsMag * dtSec;
+                        if (stepMag > 1e-5 && uiSpeed <= filterOff) {
+                            const fastAlpha = 1.0 - Math.exp(-dt / 30.0);
+                            natErVx += fastAlpha * (stepX - natErVx);
+                            natErVy += fastAlpha * (stepY - natErVy);
+                            natErVz += fastAlpha * (stepZ - natErVz);
+                            natErMag += fastAlpha * (stepMag - natErMag);
+                            const fastNet = Math.sqrt(natErVx * natErVx + natErVy * natErVy + natErVz * natErVz);
+                            const fastER = (natErMag > 1e-5) ? Math.min(1.0, fastNet / natErMag) : 1.0;
+                            fastJitter = Math.max(0.0, (1.0 - fastER - 0.15) / 0.85);
+                            if (useCond) natErSlow += (1.0 - Math.exp(-dt / 3000.0)) * (fastJitter - natErSlow);
+                        } else {
+                            const fd = Math.pow(0.92, dt);
+                            natErVx *= fd; natErVy *= fd; natErVz *= fd; natErMag *= fd;
+                            if (natErMag < 1e-6) { natErVx = 0; natErVy = 0; natErVz = 0; natErMag = 0; }
+                            if (useCond && natErSlow > 0.0) {
+                                natErSlow *= Math.pow(0.9995, dt);
+                                if (natErSlow < 0.001) natErSlow = 0.0;
+                            }
+                        }
+                        const rawAdaptStr = Number(CONFIG.JITTER_ADAPT_STRENGTH);
+                        const adaptStr = Number.isFinite(rawAdaptStr) ? Math.max(0.0, Math.min(0.30, rawAdaptStr)) : 0.12;
+                        let jRatio = 0.0;
+                        if (useInstant && useCond) jRatio = Math.min(1.0, fastJitter * 0.65 + natErSlow * 0.35);
+                        else if (useInstant) jRatio = fastJitter;
+                        else jRatio = natErSlow;
+                        jitterBoost = adaptStr * jRatio;
+                    } else if (natErMag > 0 || natErSlow > 0) {
+                        natErVx = 0; natErVy = 0; natErVz = 0; natErMag = 0; natErSlow = 0;
+                    }
+
+                    if (rawDpsMag < 0.01) {
+                        nativeZeroMs = Math.min(1000, nativeZeroMs + dt);
+                        nativeAeSpeedRef *= Math.pow(0.88, dt);
+                        if (nativeAeSpeedRef < 0.001) nativeAeSpeedRef = 0;
+                    } else {
+                        nativeZeroMs = 0;
+                    }
+
+                    if (stabPower <= 0.0) {
+                        if (uiSpeed > 0) {
+                            const riseAlpha = 1.0 - Math.pow(0.80, dt);
+                            nativeAeSpeedRef = (uiSpeed * riseAlpha) + (nativeAeSpeedRef * (1.0 - riseAlpha));
+                        }
+                        outStepX = stepX + nativeTankX; outStepY = stepY + nativeTankY; outStepZ = stepZ + nativeTankZ;
+                        nativeTankX = 0; nativeTankY = 0; nativeTankZ = 0;
+                    } else if (uiSpeed > filterOff) {
+                        nativeBypassed = true;
+                        nativeAeSpeedRef = Math.min(uiSpeed, Math.max(4.0, filterOff * 4.0));
+                        outStepX = stepX + nativeTankX; outStepY = stepY + nativeTankY; outStepZ = stepZ + nativeTankZ;
+                        nativeTankX = 0; nativeTankY = 0; nativeTankZ = 0;
+                    } else {
+                        if (uiSpeed > 0) {
+                            const riseAlpha = 1.0 - Math.pow(0.80, dt);
+                            nativeAeSpeedRef = (uiSpeed * riseAlpha) + (nativeAeSpeedRef * (1.0 - riseAlpha));
+                        }
+                        let microWeight = minWeight;
+                        if (nativeAeSpeedRef <= filterFull) microWeight = 1.0;
+                        else if (nativeAeSpeedRef < filterOff) {
+                            let dropRatio = (nativeAeSpeedRef - filterFull) / (filterOff - filterFull);
+                            dropRatio = dropRatio * dropRatio * (3.0 - 2.0 * dropRatio);
+                            microWeight = 1.0 - (dropRatio * (1.0 - minWeight));
+                        }
+                        const effStab = Math.min(0.95, stabPower + jitterBoost + (rumbleBoost * microWeight));
+                        const engineSmoothing = Math.min(0.99, effStab) * microWeight;
+                        if (engineSmoothing > 0.0) {
+                            const extractRatio = 1.0 - Math.pow(engineSmoothing, dt);
+                            nativeTankX += stepX; nativeTankY += stepY; nativeTankZ += stepZ;
+                            outStepX = nativeTankX * extractRatio;
+                            outStepY = nativeTankY * extractRatio;
+                            outStepZ = nativeTankZ * extractRatio;
+                            nativeTankX -= outStepX; nativeTankY -= outStepY; nativeTankZ -= outStepZ;
+
+                            if (nativeZeroMs >= 8.0) {
+                                const brake = Math.pow(0.5, dt);
+                                nativeTankX *= brake; nativeTankY *= brake; nativeTankZ *= brake;
+                            }
+                            if (Math.abs(nativeTankX) < 1e-5) nativeTankX = 0;
+                            if (Math.abs(nativeTankY) < 1e-5) nativeTankY = 0;
+                            if (Math.abs(nativeTankZ) < 1e-5) nativeTankZ = 0;
+                        } else {
+                            outStepX = stepX + nativeTankX; outStepY = stepY + nativeTankY; outStepZ = stepZ + nativeTankZ;
+                            nativeTankX = 0; nativeTankY = 0; nativeTankZ = 0;
+                        }
+                    }
+                } else {
+                    nativeTankX = 0; nativeTankY = 0; nativeTankZ = 0; nativeAeSpeedRef = 0; nativeZeroMs = 0;
+                }
+
+                let filtX = outStepX / dtSec;
+                let filtY = outStepY / dtSec;
+                let filtZ = outStepZ / dtSec;
+
+                // 3D Gyro Fine-Tuning
+                const filtMagDps = Math.sqrt(filtX * filtX + filtY * filtY + filtZ * filtZ);
+                const normFineSpd = filtMagDps * NATIVE_UI_SPD_SCALE;
+                if (!nativeBypassed && M_FINE_LUT_SIZE > 0 && normFineSpd > 0.0001) {
+                    const M_SMOOTH_RANGE = CONFIG.M_SMOOTH_RANGE !== undefined ? parseFloat(CONFIG.M_SMOOTH_RANGE) : 10.0;
+                    const curveMult = getUltraFineMultiplier(normFineSpd, M_SMOOTH_RANGE, gyroFineLut, M_FINE_LUT_SIZE);
+                    filtX *= curveMult; filtY *= curveMult; filtZ *= curveMult;
+                }
+
+                // 3D Tremor Cancellation
+                const curMagDps = Math.sqrt(filtX * filtX + filtY * filtY + filtZ * filtZ);
+                const curUiSpd = curMagDps * NATIVE_UI_SPD_SCALE;
+                if (!nativeBypassed) {
+                    const tremorSup = CONFIG.M_TREMOR_SUPPRESSION !== undefined ? parseFloat(CONFIG.M_TREMOR_SUPPRESSION) : 0.0;
+                    if (tremorSup > 0.0 && curMagDps > 0.01 && curUiSpd < 0.5 && natLastSpd < 0.5) {
+                        const ux = filtX / curMagDps, uy = filtY / curMagDps, uz = filtZ / curMagDps;
+                        const cosTheta = (ux * natLastDirX) + (uy * natLastDirY) + (uz * natLastDirZ);
+                        if (cosTheta < 0.0) {
+                            const effTremor = Math.min(0.95, tremorSup + jitterBoost + rumbleBoost);
+                            const mult = 1.0 - (effTremor * (-cosTheta));
+                            filtX *= mult; filtY *= mult; filtZ *= mult;
+                        }
+                        natLastDirX = ux; natLastDirY = uy; natLastDirZ = uz;
+                    } else if (curMagDps > 0.01) {
+                        natLastDirX = filtX / curMagDps; natLastDirY = filtY / curMagDps; natLastDirZ = filtZ / curMagDps;
+                    }
+                    natLastSpd = curUiSpd;
+                } else if (curMagDps > 0.01) {
+                    natLastDirX = filtX / curMagDps; natLastDirY = filtY / curMagDps; natLastDirZ = filtZ / curMagDps;
+                }
+
+                // 1:1 Fusion Lock 분기
+                const is1to1 = (CONFIG.NATIVE_1TO1_LOCK === true);
+                const rawNatSens = Number(CONFIG.NATIVE_GYRO_SENS);
+                const nativeSens = (!is1to1 && Number.isFinite(rawNatSens) && rawNatSens > 0) ? Math.max(0.05, Math.min(5.0, rawNatSens)) : 1.0;
+                const rawNatYS = Number(CONFIG.NATIVE_GYRO_Y_SCALE);
+                const nativeYScale = (!is1to1 && Number.isFinite(rawNatYS) && rawNatYS > 0) ? Math.max(0.05, Math.min(3.0, rawNatYS)) : 1.0;
+                const invY = (!is1to1 && CONFIG.INVERT_Y) ? -1 : 1;
+                const invX = (!is1to1 && CONFIG.INVERT_X) ? -1 : 1;
+
+                outDpsX = filtX * nativeSens * nativeYScale * invY;
+                outDpsY = filtY * nativeSens * invX;
+                outDpsZ = filtZ * nativeSens * invX;
+
+                const nativeAntiDps = is1to1 ? 0 : (Number(CONFIG.NATIVE_GYRO_ANTI_DEADZONE) || 0);
+                if (nativeAntiDps > 0) {
+                    const mSq = outDpsX * outDpsX + outDpsY * outDpsY + outDpsZ * outDpsZ;
+                    if (mSq > 0.185) {
+                        const m = Math.sqrt(mSq);
+                        const ratio = (m + nativeAntiDps) / m;
+                        outDpsX *= ratio; outDpsY *= ratio; outDpsZ *= ratio;
+                    } else {
+                        outDpsX = 0; outDpsY = 0; outDpsZ = 0;
+                    }
+                }
+
+                natSendGx = clamp16Bit(outDpsX * NATIVE_GYRO_LSB_PER_DPS);
+                natSendGy = clamp16Bit(outDpsY * NATIVE_GYRO_LSB_PER_DPS);
+                natSendGz = clamp16Bit(outDpsZ * NATIVE_GYRO_LSB_PER_DPS);
+
+                if (rawDpsMag > 0.01) {
+                    const gyroUiInt = getUiIpcInterval();
+                    if (gyroUiInt !== Infinity && tickNow - lastIpcSendTime > gyroUiInt) {
+                        mainWindow.webContents.send('gyro-move', {
+                            x: -outDpsY * NATIVE_UI_SPD_SCALE * dt,
+                            y: -outDpsX * NATIVE_UI_SPD_SCALE * dt,
+                            aeSpd: uiSpeed,
+                            fineSpd: normFineSpd,
+                            padSpd: uiSpeed * 20.0,
+                            accelSpd: uiSpeed,
+                            aeBypass: nativeBypassed
+                        });
+                        lastIpcSendTime = tickNow;
+                    }
+                }
+            } else {
+                resetNative3dState();
+            }
+
+            if (isDsuOnlyMode || CONFIG.DSU_UDP_ENABLE === true) {
+                sendDsuMotionFrame(tickNow, outDpsX, outDpsY, outDpsZ, lsX, lsY, rsX, rsY, l2Axis, r2Axis, f0Touch, f0X, f0Y, f1Touch, f1X, f1Y);
             }
         } else {
             if (gyroEnabled) {
@@ -5228,21 +5809,6 @@ function restartEngineLoop() {
             cleanTX = finalTX;
             cleanTY = finalTY;
             let jitterBoost = 0.0;
-            let rumbleBoost = 0.0;
-
-            if (CONFIG.RUMBLE_DAMP_ENABLE) {
-                if (rumbleActivePeak > rumbleDampEnv) {
-                    rumbleDampEnv = rumbleActivePeak;
-                } else if (rumbleDampEnv > 0.0) {
-                    rumbleDampEnv *= Math.exp(-dt / 65.0);
-                    if (rumbleDampEnv < 0.005) rumbleDampEnv = 0.0;
-                }
-                const rawRStr = Number(CONFIG.RUMBLE_DAMP_STRENGTH);
-                const rStr = Number.isFinite(rawRStr) ? Math.max(0.0, Math.min(0.30, rawRStr)) : 0.15;
-                rumbleBoost = rStr * rumbleDampEnv;
-            } else {
-                rumbleDampEnv = 0.0;
-            }
 
             if (CONFIG.FILTER_MODE === "AE") {
                 const filterFull = (CALIBRATION.filterFull !== undefined ? CALIBRATION.filterFull : 0.0) * dpiScale;
@@ -5543,135 +6109,10 @@ function restartEngineLoop() {
                     const isNativeActive = isNativeGyroDirect;
 
                     if (isNativeActive) {
-                        if (hasAccelSensor && SDL_GameControllerGetSensorData(controller, 1, accelValues, 3) === 0) {
-                            const ACCEL_SCALE = 8192.0 / 9.80665;
-                            send_aX = clamp16Bit(accelValues[0] * ACCEL_SCALE);
-                            send_aY = clamp16Bit(accelValues[1] * ACCEL_SCALE);
-                            send_aZ = clamp16Bit(accelValues[2] * ACCEL_SCALE);
-                        }
-
-                        // 🚀 [네이티브 자이로 1:1 스케일(16.384 LSB/dps) + 감도/Y축 배율 + AE 필터 + 안티-데드존]
-                        if (gyroEnabled) {
-                            const dz0 = (CONFIG.DEADZONES ? CONFIG.DEADZONES[0] : 0) / RAD_TO_DEG;
-                            const dz1 = (CONFIG.DEADZONES ? CONFIG.DEADZONES[1] : 0) / RAD_TO_DEG;
-                            const dz2 = (CONFIG.DEADZONES ? CONFIG.DEADZONES[2] : 0) / RAD_TO_DEG;
-
-                            const gScale = CONFIG.GYRO_HALF_SCALE ? 0.5 : 1.0;
-                            const dpsX = applyGyroDeadzone((gyroValues[0] - bias[0]) * gScale, dz0) * RAD_TO_DEG;
-                            const dpsY = applyGyroDeadzone((gyroValues[1] - bias[1]) * gScale, dz1) * RAD_TO_DEG;
-                            const dpsZ = applyGyroDeadzone((gyroValues[2] - bias[2]) * gScale, dz2) * RAD_TO_DEG;
-
-                            let filtX = dpsX, filtY = dpsY, filtZ = dpsZ;
-                            const rawDpsMag = Math.sqrt(dpsX * dpsX + dpsY * dpsY + dpsZ * dpsZ);
-                            const uiSpeed = rawDpsMag * NATIVE_UI_SPD_SCALE;
-                            let nativeBypassed = false;
-
-                            if (CONFIG.FILTER_MODE === "AE") {
-                                const filterFull = CALIBRATION.filterFull !== undefined ? Number(CALIBRATION.filterFull) : 0.0;
-                                let filterOff = CALIBRATION.filterOff !== undefined ? Number(CALIBRATION.filterOff) : 0.0;
-                                const minWeight = CALIBRATION.minWeight !== undefined ? Number(CALIBRATION.minWeight) : 0.0;
-                                const stabPower = CALIBRATION.stabilizePower !== undefined ? parseFloat(CALIBRATION.stabilizePower) : 0.0;
-                                if (filterOff <= filterFull) filterOff = filterFull + 0.01;
-
-                                if (rawDpsMag < 0.001) {
-                                    nativeAeSpeedRef *= Math.pow(0.88, dt);
-                                    if (nativeAeSpeedRef < 0.001) nativeAeSpeedRef = 0;
-                                }
-
-                                if (stabPower <= 0.0) {
-                                    if (uiSpeed > 0) {
-                                        const riseAlpha = 1.0 - Math.pow(0.80, dt);
-                                        nativeAeSpeedRef = (uiSpeed * riseAlpha) + (nativeAeSpeedRef * (1.0 - riseAlpha));
-                                    }
-                                    nativeLpfX = dpsX; nativeLpfY = dpsY; nativeLpfZ = dpsZ;
-                                } else if (uiSpeed > filterOff) {
-                                    nativeBypassed = true;
-                                    const capRef = Math.max(4.0, filterOff * 4.0);
-                                    nativeAeSpeedRef = Math.min(uiSpeed, capRef);
-                                    nativeLpfX = dpsX; nativeLpfY = dpsY; nativeLpfZ = dpsZ;
-                                } else {
-                                    if (uiSpeed > 0) {
-                                        const riseAlpha = 1.0 - Math.pow(0.80, dt);
-                                        nativeAeSpeedRef = (uiSpeed * riseAlpha) + (nativeAeSpeedRef * (1.0 - riseAlpha));
-                                    }
-                                    let microWeight = minWeight;
-                                    if (nativeAeSpeedRef <= filterFull) {
-                                        microWeight = 1.0;
-                                    } else if (nativeAeSpeedRef < filterOff) {
-                                        let dropRatio = (nativeAeSpeedRef - filterFull) / (filterOff - filterFull);
-                                        dropRatio = dropRatio * dropRatio * (3.0 - 2.0 * dropRatio);
-                                        microWeight = 1.0 - (dropRatio * (1.0 - minWeight));
-                                    }
-                                    const engineSmoothing = Math.min(0.99, stabPower) * microWeight;
-                                    if (engineSmoothing > 0.0) {
-                                        const alpha = 1.0 - Math.pow(engineSmoothing, dt);
-                                        nativeLpfX += alpha * (dpsX - nativeLpfX);
-                                        nativeLpfY += alpha * (dpsY - nativeLpfY);
-                                        nativeLpfZ += alpha * (dpsZ - nativeLpfZ);
-                                        if (Math.abs(nativeLpfX) < 0.001) nativeLpfX = 0;
-                                        if (Math.abs(nativeLpfY) < 0.001) nativeLpfY = 0;
-                                        if (Math.abs(nativeLpfZ) < 0.001) nativeLpfZ = 0;
-                                    } else {
-                                        nativeLpfX = dpsX; nativeLpfY = dpsY; nativeLpfZ = dpsZ;
-                                    }
-                                }
-                                filtX = nativeLpfX; filtY = nativeLpfY; filtZ = nativeLpfZ;
-                            } else {
-                                nativeLpfX = 0; nativeLpfY = 0; nativeLpfZ = 0; nativeAeSpeedRef = 0;
-                            }
-
-                            const rawNatSens = Number(CONFIG.NATIVE_GYRO_SENS);
-                            const nativeSens = (Number.isFinite(rawNatSens) && rawNatSens > 0) ? Math.max(0.05, Math.min(5.0, rawNatSens)) : 1.0;
-                            const rawNatYS = Number(CONFIG.NATIVE_GYRO_Y_SCALE);
-                            const nativeYScale = (Number.isFinite(rawNatYS) && rawNatYS > 0) ? Math.max(0.05, Math.min(3.0, rawNatYS)) : 1.0;
-                            const invY = CONFIG.INVERT_Y ? -1 : 1;
-                            const invX = CONFIG.INVERT_X ? -1 : 1;
-
-                            let gx = filtX * NATIVE_GYRO_LSB_PER_DPS * nativeSens * nativeYScale * invY * yDampMult;
-                            let gy = filtY * NATIVE_GYRO_LSB_PER_DPS * nativeSens * invX * xDampMult;
-                            let gz = filtZ * NATIVE_GYRO_LSB_PER_DPS * nativeSens * invX * xDampMult;
-
-                            const nativeAntiDps = Number(CONFIG.NATIVE_GYRO_ANTI_DEADZONE) || 0;
-                            if (nativeAntiDps > 0) {
-                                const magSq = gx * gx + gy * gy + gz * gz;
-                                // 정지 노이즈 증폭 차단용 최소 발동 임계선 (~0.43 deg/s)
-                                if (magSq > 49) {
-                                    const mag = Math.sqrt(magSq);
-                                    const antiRaw = nativeAntiDps * NATIVE_GYRO_LSB_PER_DPS;
-                                    const ratio = (mag + antiRaw) / mag;
-                                    gx *= ratio;
-                                    gy *= ratio;
-                                    gz *= ratio;
-                                } else {
-                                    gx = 0; gy = 0; gz = 0;
-                                }
-                            }
-
-                            send_gX = clamp16Bit(gx);
-                            send_gY = clamp16Bit(gy);
-                            send_gZ = clamp16Bit(gz);
-
-                            // 🟢 네이티브 모드에서도 모션 캔버스 & AE 필터 그래프 실시간 표시
-                            if (rawDpsMag > 0.01) {
-                                const gyroUiInt = getUiIpcInterval();
-                                if (gyroUiInt !== Infinity && tickNow - lastIpcSendTime > gyroUiInt) {
-                                    mainWindow.webContents.send('gyro-move', {
-                                        x: -filtY * NATIVE_UI_SPD_SCALE * dt * nativeSens * invX,
-                                        y: -filtX * NATIVE_UI_SPD_SCALE * dt * nativeSens * nativeYScale * invY,
-                                        aeSpd: uiSpeed,
-                                        fineSpd: uiSpeed,
-                                        padSpd: uiSpeed * 20.0,
-                                        accelSpd: uiSpeed,
-                                        aeBypass: nativeBypassed
-                                    });
-                                    lastIpcSendTime = tickNow;
-                                }
-                            }
-                        } else {
-                            nativeLpfX = 0; nativeLpfY = 0; nativeLpfZ = 0; nativeAeSpeedRef = 0;
-                            send_gX = 0; send_gY = 0; send_gZ = 0;
-                        }
+                        send_gX = natSendGx; send_gY = natSendGy; send_gZ = natSendGz;
+                        send_aX = natSendAx; send_aY = natSendAy; send_aZ = natSendAz;
                     } else if (isDseMouseHybrid) {
+
                         // 🖱️ [DSE + Mouse 혼합 모드] 자이로 이동량은 마우스로 출력하고 가상 DSE 우스틱/자이로는 순수 패스스루
                         gyroRx = 0;
                         gyroRy = 0;
@@ -6129,6 +6570,7 @@ function restartEngineLoop() {
 // [최종 안정화] 안전한 엔진 정지 및 리소스 해제 함수
 function cleanup(forceUnhide = false) {
     clearM360Hotkey(true);
+    stopDsuServer();
     clearCalibrationTimers();
     isCaling = false;
     isGyroMicroCalib = false;
@@ -6602,4 +7044,5 @@ ipcMain.on('sync-tab', (event, tabName) => {
         currentAppMode = 'HOME'; 
         console.log("🔒 [엔진] 홈 화면 진입: 자이로 연산 완벽 격리");
     }
+    syncDsuServerState();
 });
