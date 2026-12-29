@@ -146,6 +146,7 @@ window.addEventListener('load', () => {
     loadUI('i-h-low-gain', 'v-h-low-gain', CONFIG.HAPTIC_LOW_GAIN ?? oldGain);
     loadUI('i-h-high-gain', 'v-h-high-gain', CONFIG.HAPTIC_HIGH_GAIN ?? oldGain);
     loadUI('i-h-mul', 'v-h-mul', CONFIG.HAPTIC_MULTIPLIER ?? 1500);
+    loadUI('i-h-duck', 'v-h-duck', CONFIG.HAPTIC_NATIVE_DUCK ?? 60);
     loadUI('i-h-s1', 'v-h-s1', CONFIG.HAPTIC_S1 ?? 0.08);
     loadUI('i-h-s2', 'v-h-s2', CONFIG.HAPTIC_S2 ?? 0.08);
     loadUI('i-dpi', 'v-dpi', CONFIG.DPI);
@@ -243,6 +244,94 @@ window.addEventListener('load', () => {
         bindNegRcLock('i-ls-neg-rc', 'v-ls-neg-rc', 'ls-neg-rc-ms-box'),
         bindNegRcLock('i-rs-neg-rc', 'v-rs-neg-rc', 'rs-neg-rc-ms-box')
     ];
+
+    // 🟢 [v4.0.2] LS / RS 클릭 델타 댐핑 바인딩
+    loadUI('c-ls-cdamp-en', null, CONFIG.LS_CDAMP_ENABLE === true);
+    loadUI('i-ls-cdamp-pct', 'v-ls-cdamp-pct', CONFIG.LS_CDAMP_PCT ?? 80);
+    loadUI('i-ls-cdamp-ms', 'v-ls-cdamp-ms', CONFIG.LS_CDAMP_MS ?? 15);
+    loadUI('c-rs-cdamp-en', null, CONFIG.RS_CDAMP_ENABLE === true);
+    loadUI('i-rs-cdamp-pct', 'v-rs-cdamp-pct', CONFIG.RS_CDAMP_PCT ?? 80);
+    loadUI('i-rs-cdamp-ms', 'v-rs-cdamp-ms', CONFIG.RS_CDAMP_MS ?? 15);
+    setupSync('c-ls-cdamp-en', null, 'LS_CDAMP_ENABLE');
+    setupSync('i-ls-cdamp-pct', 'v-ls-cdamp-pct', 'LS_CDAMP_PCT');
+    setupSync('i-ls-cdamp-ms', 'v-ls-cdamp-ms', 'LS_CDAMP_MS');
+    setupSync('c-rs-cdamp-en', null, 'RS_CDAMP_ENABLE');
+    setupSync('i-rs-cdamp-pct', 'v-rs-cdamp-pct', 'RS_CDAMP_PCT');
+    setupSync('i-rs-cdamp-ms', 'v-rs-cdamp-ms', 'RS_CDAMP_MS');
+
+    const bindStickCdampLock = (cbId, boxId) => {
+        const cb = document.getElementById(cbId);
+        const box = document.getElementById(boxId);
+        if (!cb || !box) return;
+        const update = () => {
+            box.style.opacity = cb.checked ? '1' : '0.3';
+            box.style.pointerEvents = cb.checked ? 'auto' : 'none';
+        };
+        cb.addEventListener('change', update);
+        update();
+        return update;
+    };
+    window._syncStickCdampLocks = [
+        bindStickCdampLock('c-ls-cdamp-en', 'ls-cdamp-box'),
+        bindStickCdampLock('c-rs-cdamp-en', 'rs-cdamp-box')
+    ];
+
+    // 🟢 DualSense 강제 어댑티브 트리거 바인딩
+    const bindForceTriggerSide = (side, modeKey, startKey, forceKey) => {
+        const sel = document.getElementById(`i-ft-${side}-mode`);
+        const box = document.getElementById(`ft-${side}-sliders`);
+        const updateLock = () => {
+            if (!sel || !box) return;
+            const on = sel.value !== 'OFF';
+            box.style.opacity = on ? '1' : '0.3';
+            box.style.pointerEvents = on ? 'auto' : 'none';
+        };
+        if (sel) {
+            sel.value = CONFIG[modeKey] || 'OFF';
+            updateLock();
+            sel.addEventListener('change', (e) => {
+                updateLock();
+                ipcRenderer.send('update-config', { [modeKey]: e.target.value });
+            });
+        }
+        loadUI(`i-ft-${side}-start`, `v-ft-${side}-start`, CONFIG[startKey] ?? 20);
+        loadUI(`i-ft-${side}-force`, `v-ft-${side}-force`, CONFIG[forceKey] ?? 100);
+        setupSync(`i-ft-${side}-start`, `v-ft-${side}-start`, startKey);
+        setupSync(`i-ft-${side}-force`, `v-ft-${side}-force`, forceKey);
+        return updateLock;
+    };
+    window._syncForceTriggerLocks = [
+        bindForceTriggerSide('l2', 'DS_FORCE_L2_MODE', 'DS_FORCE_L2_START', 'DS_FORCE_L2_FORCE'),
+        bindForceTriggerSide('r2', 'DS_FORCE_R2_MODE', 'DS_FORCE_R2_START', 'DS_FORCE_R2_FORCE')
+    ];
+
+    // 🟢 [v4.0.2] KEY MAPPING LS / RS 공용 8-Way Gate + 대각선 4칸 바인딩
+    const bindStick8Way = (prefix, shapeKey, diagKey) => {
+        const shapeEl = document.getElementById(`i-${prefix}-8way-shape`);
+        const diagBox = document.getElementById(`${prefix}-8way-diag-box`);
+        const diagKeys = document.getElementById(`${prefix}-diag-keys`);
+        const update = () => {
+            if (!shapeEl) return;
+            const v = shapeEl.value || 'OFF';
+            const showDiag = (v !== 'OFF' && v !== 'CROSS');
+            if (diagBox) diagBox.style.display = showDiag ? 'block' : 'none';
+            if (diagKeys) diagKeys.style.display = showDiag ? 'grid' : 'none';
+        };
+        if (shapeEl) {
+            shapeEl.value = CONFIG[shapeKey] || 'OFF';
+            update();
+            shapeEl.addEventListener('change', (e) => {
+                update();
+                ipcRenderer.send('update-config', { [shapeKey]: e.target.value });
+            });
+        }
+        loadUI(`i-${prefix}-8way-diag`, `v-${prefix}-8way-diag`, CONFIG[diagKey] ?? 45);
+        setupSync(`i-${prefix}-8way-diag`, `v-${prefix}-8way-diag`, diagKey);
+        return update;
+    };
+    const syncLs8Way = bindStick8Way('ls', 'LS_8WAY_SHAPE', 'LS_8WAY_DIAG');
+    const syncRs8Way = bindStick8Way('rs', 'RS_8WAY_SHAPE', 'RS_8WAY_DIAG');
+    window.updateLs8WayUI = () => { syncLs8Way(); syncRs8Way(); };
 
     // 🟢 접이식 Fine-Tuning & Snapback 토글
     const bindCollapse = (btnId, panelId, label) => {
@@ -345,6 +434,23 @@ window.addEventListener('load', () => {
     // 🟢 [3DoF Gyro Space] 드롭다운 초기화 및 Local 외 축 선택 잠금 (Inv는 유지)
     const gyroSpaceEl = document.getElementById('i-gyro-space');
     const gyroSpaceDesc = document.getElementById('gyro-space-desc');
+    const anatBar = document.getElementById('anatomical-calib-bar');
+    const anatStatus = document.getElementById('anat-calib-status');
+    const anatBtn = document.getElementById('anatCalibBtn');
+
+    window.updateAnatStatusUI = (ux, uy) => {
+        const el = document.getElementById('anat-calib-status');
+        if (!el) return;
+        el.innerText = (Array.isArray(ux) && Array.isArray(uy))
+            ? `UX(${ux.map(v => v.toFixed(2)).join(', ')}) | UY(${uy.map(v => v.toFixed(2)).join(', ')})`
+            : '학습된 축: 기본값 (Yaw / Pitch)';
+        el.style.color = '#ddd';
+    };
+    const formatAnatAxes = (ux, uy) => {
+        if (!Array.isArray(ux) || !Array.isArray(uy)) return '학습된 축: 기본값 (Yaw / Pitch)';
+        return `UX(${ux.map(v => v.toFixed(2)).join(', ')}) | UY(${uy.map(v => v.toFixed(2)).join(', ')})`;
+    };
+
     const applyGyroSpaceUI = (space) => {
         const isLocal = (space === 'LOCAL');
         ['i-x-src', 'i-y-src'].forEach(id => {
@@ -354,9 +460,14 @@ window.addEventListener('load', () => {
             el.style.opacity = isLocal ? '1' : '0.35';
             el.style.pointerEvents = isLocal ? 'auto' : 'none';
         });
+        if (anatBar) anatBar.style.display = (space === 'ANATOMICAL') ? 'flex' : 'none';
         if (gyroSpaceDesc) {
-            if (space === 'PLAYER') {
-                gyroSpaceDesc.innerText = "* 수평(X)은 중력 기준으로 Yaw/Roll을 자동 합성하고, 수직(Y)은 컨트롤러 Pitch를 유지합니다. (권장)";
+            if (space === 'ANATOMICAL') {
+                gyroSpaceDesc.innerText = "* 가속도계 없이 본인의 손목 회전 축(UX/UY)만 0ms 투영하여 비틀림(제3축) 노이즈를 물리적으로 소거합니다.";
+            } else if (space === 'SOFT_HORIZON') {
+                gyroSpaceDesc.innerText = "* 고속 플릭 시 가속도계 오염을 차단하고, ±35° 이내 롤 기울기만 부드럽게 보정하여 헤드라인을 유지합니다.";
+            } else if (space === 'PLAYER') {
+                gyroSpaceDesc.innerText = "* 수평(X)은 중력 기준으로 Yaw/Roll을 자동 합성하고, 수직(Y)은 컨트롤러 Pitch를 유지합니다.";
             } else if (space === 'WORLD') {
                 gyroSpaceDesc.innerText = "* 수평(X)과 수직(Y) 모두 지면(중력) 기준으로 고정합니다. 패드를 기울여도 화면 수평선이 유지됩니다.";
             } else {
@@ -364,6 +475,29 @@ window.addEventListener('load', () => {
             }
         }
     };
+
+    if (anatStatus) anatStatus.innerText = formatAnatAxes(CONFIG.ANATOMICAL_UX, CONFIG.ANATOMICAL_UY);
+    if (anatBtn) {
+        anatBtn.addEventListener('click', () => {
+            anatBtn.disabled = true;
+            ipcRenderer.send('start-anatomical-calib');
+        });
+    }
+    ipcRenderer.on('anatomical-calib-status', (e, st) => {
+        if (!anatStatus) return;
+        if (st.phase === 'HORIZ' || st.phase === 'VERT') {
+            anatStatus.innerText = st.msg;
+            anatStatus.style.color = '#ffcc00';
+        } else if (st.phase === 'DONE') {
+            anatStatus.innerText = `✓ 완료: ${formatAnatAxes(st.ux, st.uy)}`;
+            anatStatus.style.color = 'var(--accent)';
+            if (anatBtn) anatBtn.disabled = false;
+        } else {
+            anatStatus.innerText = st.msg || '학습 실패';
+            anatStatus.style.color = '#ff5555';
+            if (anatBtn) anatBtn.disabled = false;
+        }
+    });
     if (gyroSpaceEl) {
         const initSpace = CONFIG.GYRO_SPACE || 'PLAYER';
         gyroSpaceEl.value = initSpace;
@@ -923,6 +1057,18 @@ window.addEventListener('load', () => {
     setupSync('i-h-low-gain', 'v-h-low-gain', 'HAPTIC_LOW_GAIN');
     setupSync('i-h-high-gain', 'v-h-high-gain', 'HAPTIC_HIGH_GAIN');
     setupSync('i-h-mul', 'v-h-mul', 'HAPTIC_MULTIPLIER');
+    setupSync('i-h-duck', 'v-h-duck', 'HAPTIC_NATIVE_DUCK');
+
+    const hBlendCb = document.getElementById('i-h-blend');
+    const hDuckRow = document.getElementById('h-duck-row');
+    if (hBlendCb && hDuckRow) {
+        const toggleDuckRow = () => {
+            hDuckRow.style.opacity = hBlendCb.checked ? '1' : '0.3';
+            hDuckRow.style.pointerEvents = hBlendCb.checked ? 'auto' : 'none';
+        };
+        hBlendCb.addEventListener('change', toggleDuckRow);
+        toggleDuckRow();
+    }
     // 🟢 Virtual DualSense 햅틱 브릿지 튜닝 바인딩
     loadUI('c-ds-trig-enable', null, CONFIG.DS_ADAPTIVE_TRIGGER !== false);
     setupSync('c-ds-trig-enable', null, 'DS_ADAPTIVE_TRIGGER');
@@ -962,16 +1108,71 @@ window.addEventListener('load', () => {
 
         // 저장된 설정 반영 (빈 문자열 및 null 방어)
         deviceSelect.value = (init.CONFIG.HAPTIC_DEVICE && init.CONFIG.HAPTIC_DEVICE !== "") ? init.CONFIG.HAPTIC_DEVICE : "WASAPI";
+        toggleHapticTargetBar(deviceSelect.value);
     });
+
+    const toggleHapticTargetBar = (devVal) => {
+        const bar = document.getElementById('h-target-bar');
+        if (!bar) return;
+        const isWasapi = (!devVal || devVal === 'WASAPI');
+        bar.style.opacity = isWasapi ? '1' : '0.3';
+        bar.style.pointerEvents = isWasapi ? 'auto' : 'none';
+    };
 
     // 2. 장치 선택 시 설정 업데이트
     document.getElementById('i-h-device').addEventListener('change', (e) => {
+        toggleHapticTargetBar(e.target.value);
         ipcRenderer.send('update-config', {
             HAPTIC_DEVICE: e.target.value
         });
-        // 장치 변경은 엔진 재시작 시 적용되므로 안내 문구(선택사항)
         console.log("Audio device changed to:", e.target.value);
     });
+
+    // 3. WASAPI 캡처 대상 (전체 / 활성 창 자동 / 실행 중인 게임 목록)
+    const hTargetSel = document.getElementById('i-h-target');
+    const hProcScanBtn = document.getElementById('refreshHapticProcBtn');
+
+    const populateHapticProcesses = async (savedVal = null) => {
+        if (!hTargetSel) return;
+        const prevVal = savedVal || hTargetSel.value || init.CONFIG.HAPTIC_CAPTURE_TARGET || 'ALL';
+        const procs = await ipcRenderer.invoke('get-audio-processes');
+
+        hTargetSel.innerHTML =
+            '<option value="ALL">System All (시스템 전체 사운드)</option>' +
+            '<option value="AUTO">Auto Foreground (현재 활성 창 자동 추적)</option>';
+
+        procs.forEach(p => {
+            const opt = document.createElement('option');
+            opt.value = `PID:${p.pid}`;
+            const shortTitle = (p.title || '').length > 36 ? p.title.slice(0, 36) + '...' : p.title;
+            opt.innerText = `[${p.name}] ${shortTitle}`;
+            hTargetSel.appendChild(opt);
+        });
+
+        if (Array.from(hTargetSel.options).some(o => o.value === prevVal)) {
+            hTargetSel.value = prevVal;
+        } else {
+            hTargetSel.value = 'ALL';
+            if (prevVal !== 'ALL') {
+                ipcRenderer.send('update-config', { HAPTIC_CAPTURE_TARGET: 'ALL' });
+            }
+        }
+    };
+
+    if (hTargetSel) {
+        populateHapticProcesses(init.CONFIG.HAPTIC_CAPTURE_TARGET || 'ALL');
+        hTargetSel.addEventListener('change', (e) => {
+            ipcRenderer.send('update-config', { HAPTIC_CAPTURE_TARGET: e.target.value });
+        });
+    }
+    if (hProcScanBtn) {
+        hProcScanBtn.addEventListener('click', () => {
+            hProcScanBtn.innerText = '...';
+            populateHapticProcesses().then(() => {
+                setTimeout(() => { hProcScanBtn.innerText = '↻ SCAN'; }, 300);
+            });
+        });
+    }
 
     // 4. 모션 그래프 그리기
     const canvas = document.getElementById('motionCanvas');
@@ -1284,8 +1485,7 @@ window.selectDevice = async (type) => {
             
             document.getElementById('n-dash').style.display = 'block';
             document.getElementById('n-adv').style.display = 'block';
-            // 🟢 [픽스] 무조건 켜지 않고, 실제 듀얼센스 패드가 연결되어 있을 때만 탭 표시!
-            document.getElementById('n-haptic').style.display = window.isDualSenseConnected ? 'block' : 'none';
+            document.getElementById('n-haptic').style.display = 'block';
             document.getElementById('n-map').style.display = 'block';
             document.getElementById('n-mouse').style.display = 'none';
             document.getElementById('n-arcade').style.display = 'none';
@@ -1709,7 +1909,11 @@ function captureZonesFromUI() {
                 up: document.getElementById('v-ls-up')?.value,
                 down: document.getElementById('v-ls-down')?.value,
                 left: document.getElementById('v-ls-left')?.value,
-                right: document.getElementById('v-ls-right')?.value
+                right: document.getElementById('v-ls-right')?.value,
+                ul: document.getElementById('v-ls-ul')?.value,
+                ur: document.getElementById('v-ls-ur')?.value,
+                dl: document.getElementById('v-ls-dl')?.value,
+                dr: document.getElementById('v-ls-dr')?.value
             },
             rs: {
                 outVal: document.getElementById('i-rs-out')?.value,
@@ -1720,7 +1924,11 @@ function captureZonesFromUI() {
                 up: document.getElementById('v-rs-up')?.value,
                 down: document.getElementById('v-rs-down')?.value,
                 left: document.getElementById('v-rs-left')?.value,
-                right: document.getElementById('v-rs-right')?.value
+                right: document.getElementById('v-rs-right')?.value,
+                ul: document.getElementById('v-rs-ul')?.value,
+                ur: document.getElementById('v-rs-ur')?.value,
+                dl: document.getElementById('v-rs-dl')?.value,
+                dr: document.getElementById('v-rs-dr')?.value
             }
         },
         triggers: {
@@ -1761,11 +1969,13 @@ function applyZonesToUI(store) {
     setVal('i-ls-in', ls.inVal, 35);   setVal('v-ls-in-key', ls.inKey);
     setVal('i-ls-dz', ls.dzVal, 10);
     setVal('v-ls-up', ls.up); setVal('v-ls-down', ls.down); setVal('v-ls-left', ls.left); setVal('v-ls-right', ls.right);
+    setVal('v-ls-ul', ls.ul); setVal('v-ls-ur', ls.ur); setVal('v-ls-dl', ls.dl); setVal('v-ls-dr', ls.dr);
 
     setVal('i-rs-out', rs.outVal, 85); setVal('v-rs-out-key', rs.outKey);
     setVal('i-rs-in', rs.inVal, 35);   setVal('v-rs-in-key', rs.inKey);
     setVal('i-rs-dz', rs.dzVal, 10);
     setVal('v-rs-up', rs.up); setVal('v-rs-down', rs.down); setVal('v-rs-left', rs.left); setVal('v-rs-right', rs.right);
+    setVal('v-rs-ul', rs.ul); setVal('v-rs-ur', rs.ur); setVal('v-rs-dl', rs.dl); setVal('v-rs-dr', rs.dr);
 
     setVal('i-l2-th', l2.threshold, 50); setVal('v-l2-s1-key', l2.s1Key); setVal('v-l2-s2-key', l2.s2Key);
     setVal('i-r2-th', r2.threshold, 50); setVal('v-r2-s1-key', r2.s1Key); setVal('v-r2-s2-key', r2.s2Key);
@@ -2102,9 +2312,40 @@ function drawStickZone(canvasId, inSliderId, outSliderId, dzSliderId, stickX, st
     ctx.beginPath(); ctx.arc(cx, cy, maxRadius * (dzVal / 100), 0, Math.PI * 2);
     ctx.strokeStyle = colorDzStroke; ctx.lineWidth = 1.5; ctx.stroke();
 
-    // 5. 십자 가이드
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.15)'; ctx.lineWidth = 1;
-    ctx.beginPath(); ctx.moveTo(cx, 0); ctx.lineTo(cx, h); ctx.moveTo(0, cy); ctx.lineTo(w, cy); ctx.stroke();
+    // 5. 십자 가이드 (LS / RS 8-Way Gate 활성 시 대각선 경계선 & 게이트 모형 오버레이)
+    const pfx8 = (canvasId === 'lsCanvas') ? 'ls' : 'rs';
+    const ls8Shape = document.getElementById(`i-${pfx8}-8way-shape`)?.value || 'OFF';
+    if (ls8Shape !== 'OFF' && !isDisabled) {
+        if (ls8Shape !== 'CROSS') {
+            const dDeg = Math.max(15, Math.min(65, parseFloat(document.getElementById(`i-${pfx8}-8way-diag`)?.value || '45') || 45));
+            const cHalf = (90 - dDeg) / 2;
+            ctx.strokeStyle = 'rgba(255, 204, 0, 0.4)';
+            ctx.lineWidth = 1;
+            [cHalf, 90 - cHalf, 90 + cHalf, 180 - cHalf, -(180 - cHalf), -(90 + cHalf), -(90 - cHalf), -cHalf].forEach(deg => {
+                const rad = deg * (Math.PI / 180);
+                ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(cx + Math.cos(rad) * maxRadius, cy + Math.sin(rad) * maxRadius); ctx.stroke();
+            });
+        }
+        const gR = maxRadius * (dzVal / 100);
+        ctx.beginPath();
+        if (ls8Shape === 'SQUARE') ctx.rect(cx - gR, cy - gR, gR * 2, gR * 2);
+        else if (ls8Shape === 'OCTAGON') {
+            const k = gR * (Math.SQRT2 - 1);
+            ctx.moveTo(cx - k, cy - gR); ctx.lineTo(cx + k, cy - gR); ctx.lineTo(cx + gR, cy - k); ctx.lineTo(cx + gR, cy + k);
+            ctx.lineTo(cx + k, cy + gR); ctx.lineTo(cx - k, cy + gR); ctx.lineTo(cx - gR, cy + k); ctx.lineTo(cx - gR, cy - k); ctx.closePath();
+        } else if (ls8Shape === 'CROSS') {
+            ctx.moveTo(cx - gR, 2); ctx.lineTo(cx - gR, h - 2);
+            ctx.moveTo(cx + gR, 2); ctx.lineTo(cx + gR, h - 2);
+            ctx.moveTo(2, cy - gR); ctx.lineTo(w - 2, cy - gR);
+            ctx.moveTo(2, cy + gR); ctx.lineTo(w - 2, cy + gR);
+        }
+        if (ls8Shape !== 'CIRCLE') {
+            ctx.strokeStyle = '#ffcc00'; ctx.lineWidth = 1.5; ctx.stroke();
+        }
+    } else {
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.15)'; ctx.lineWidth = 1;
+        ctx.beginPath(); ctx.moveTo(cx, 0); ctx.lineTo(cx, h); ctx.moveTo(0, cy); ctx.lineTo(w, cy); ctx.stroke();
+    }
 
     // 🌟 6. 라이브 스틱 위치 (회색 원형) 🌟
     if (!isDisabled) {
@@ -2371,30 +2612,7 @@ window.syncToEngine = () => {
         buttons: mapData[currentProfile] || [], 
         
         // 아날로그 스틱 데이터
-        sticks: {
-            ls: {
-                outVal: document.getElementById('i-ls-out')?.value,
-                outKey: document.getElementById('v-ls-out-key')?.value,
-                inVal: document.getElementById('i-ls-in')?.value,
-                inKey: document.getElementById('v-ls-in-key')?.value,
-                dzVal: document.getElementById('i-ls-dz')?.value,
-                up: document.getElementById('v-ls-up')?.value,
-                down: document.getElementById('v-ls-down')?.value,
-                left: document.getElementById('v-ls-left')?.value,
-                right: document.getElementById('v-ls-right')?.value,
-            },
-            rs: {
-                outVal: document.getElementById('i-rs-out')?.value,
-                outKey: document.getElementById('v-rs-out-key')?.value,
-                inVal: document.getElementById('i-rs-in')?.value,
-                inKey: document.getElementById('v-rs-in-key')?.value,
-                dzVal: document.getElementById('i-rs-dz')?.value,
-                up: document.getElementById('v-rs-up')?.value,
-                down: document.getElementById('v-rs-down')?.value,
-                left: document.getElementById('v-rs-left')?.value,
-                right: document.getElementById('v-rs-right')?.value,
-            }
-        },
+        sticks: captureZonesFromUI().sticks,
         
         // 트리거 데이터
         triggers: {
@@ -2458,30 +2676,7 @@ if (saveBtn) {
             _activePadKeymap: (document.getElementById('view-arcade')?.style.display === 'block')
                 ? arcadeKeymap
                 : ((typeof window.captureActivePadKeymap === 'function') ? window.captureActivePadKeymap() : null),
-            sticks: {
-                ls: {
-                    outVal: document.getElementById('i-ls-out')?.value,
-                    outKey: document.getElementById('v-ls-out-key')?.value,
-                    inVal: document.getElementById('i-ls-in')?.value,
-                    inKey: document.getElementById('v-ls-in-key')?.value,
-                    dzVal: document.getElementById('i-ls-dz')?.value,
-                    up: document.getElementById('v-ls-up')?.value,
-                    down: document.getElementById('v-ls-down')?.value,
-                    left: document.getElementById('v-ls-left')?.value,
-                    right: document.getElementById('v-ls-right')?.value,
-                },
-                rs: {
-                    outVal: document.getElementById('i-rs-out')?.value,
-                    outKey: document.getElementById('v-rs-out-key')?.value,
-                    inVal: document.getElementById('i-rs-in')?.value,
-                    inKey: document.getElementById('v-rs-in-key')?.value,
-                    dzVal: document.getElementById('i-rs-dz')?.value,
-                    up: document.getElementById('v-rs-up')?.value,
-                    down: document.getElementById('v-rs-down')?.value,
-                    left: document.getElementById('v-rs-left')?.value,
-                    right: document.getElementById('v-rs-right')?.value,
-                }
-            },
+            sticks: captureZonesFromUI().sticks,
             triggers: {
                 l2: {
                     threshold: document.getElementById('i-l2-th')?.value,
@@ -2722,6 +2917,20 @@ ipcRenderer.on('gyro-active-state', (e, active) => {
         badge.innerText = '○ OFF';
         badge.style.color = '#666';
         badge.style.borderColor = '#333';
+    }
+});
+
+// 🟢 [Fair-Play Guard] 경쟁 FPS 감지 시 스틱 자이로 차단 배너 표시
+ipcRenderer.on('stick-gyro-guard', (e, data) => {
+    const banner = document.getElementById('stick-guard-banner');
+    const gameEl = document.getElementById('stick-guard-game');
+    if (!banner || !gameEl) return;
+
+    if (data && data.blockedGame) {
+        gameEl.innerText = data.blockedGame;
+        banner.style.display = 'block';
+    } else {
+        banner.style.display = 'none';
     }
 });
 
@@ -3040,8 +3249,8 @@ if (resetMappingBtn) {
             
             // 2. 🟢 하단 비주얼 매핑 텍스트 입력칸 싹 다 비우기 (일괄 청소)
             const visualInputsToClear = [
-                'v-ls-out-key', 'v-ls-in-key', 'v-ls-up', 'v-ls-down', 'v-ls-left', 'v-ls-right',
-                'v-rs-out-key', 'v-rs-in-key', 'v-rs-up', 'v-rs-down', 'v-rs-left', 'v-rs-right',
+                'v-ls-out-key', 'v-ls-in-key', 'v-ls-up', 'v-ls-down', 'v-ls-left', 'v-ls-right', 'v-ls-ul', 'v-ls-ur', 'v-ls-dl', 'v-ls-dr',
+                'v-rs-out-key', 'v-rs-in-key', 'v-rs-up', 'v-rs-down', 'v-rs-left', 'v-rs-right', 'v-rs-ul', 'v-rs-ur', 'v-rs-dl', 'v-rs-dr',
                 'v-l2-s1-key', 'v-l2-s2-key',
                 'v-r2-s1-key', 'v-r2-s2-key',
                 'v-tp-lclick', 'v-tp-rclick', 'v-tp-up', 'v-tp-down', 'v-tp-left', 'v-tp-right'
@@ -3084,14 +3293,16 @@ ipcRenderer.on('device-name', (e, name) => {
 
     const hapticNavBtn = document.getElementById('n-haptic');
     const viewMouse = document.getElementById('view-mouse');
+    const viewArcade = document.getElementById('view-arcade');
     const isMouseTabActive = viewMouse && viewMouse.style.display === 'block';
+    const isArcadeTabActive = viewArcade && viewArcade.style.display === 'block';
     
     if (hapticNavBtn) {
-        if (window.isDualSenseConnected && !isMouseTabActive && !isHomeScreen) {
-            hapticNavBtn.style.display = 'block'; 
-        } else if (!window.isDualSenseConnected) {
-            hapticNavBtn.style.display = 'none';  
-        }
+        hapticNavBtn.style.display = (!isMouseTabActive && !isArcadeTabActive && !isHomeScreen) ? 'block' : 'none';
+    }
+    const ftCard = document.getElementById('force-trigger-card');
+    if (ftCard) {
+        ftCard.style.display = window.isDualSenseConnected ? 'block' : 'none';
     }
 
     // 2. 이름표를 보고 컨트롤러 아이콘 타입 판별
@@ -6342,6 +6553,47 @@ window.addEventListener('DOMContentLoaded', () => {
         if (dpiInput) dpiInput.addEventListener('input', () => updateFromCounts(ctsEl?.value));
     }
 
+    // 🟢 [v4.0.2] 상단바 실시간 센서 폴링 모니터 팝업
+    const pollBtn = document.getElementById('pollBtn');
+    const pollModal = document.getElementById('poll-monitor-modal');
+    const pollClose = document.getElementById('poll-close-btn');
+    const pStickHz = document.getElementById('poll-stick-hz');
+    const pStickMs = document.getElementById('poll-stick-ms');
+    const pStickMm = document.getElementById('poll-stick-mm');
+    const pGyroHz  = document.getElementById('poll-gyro-hz');
+    const pGyroMs  = document.getElementById('poll-gyro-ms');
+    const pGyroMm  = document.getElementById('poll-gyro-mm');
+
+    if (pollBtn && pollModal) {
+        const closePollModal = () => {
+            pollModal.style.display = 'none';
+            ipcRenderer.send('poll-monitor-state', false);
+        };
+        pollBtn.addEventListener('click', () => {
+            pollModal.style.display = 'flex';
+            if (pStickHz) pStickHz.innerText = '--- Hz';
+            if (pStickMs) pStickMs.innerText = 'Avg: -- ms';
+            if (pStickMm) pStickMm.innerText = 'Min -- / Max --';
+            if (pGyroHz)  pGyroHz.innerText = '--- Hz';
+            if (pGyroMs)  pGyroMs.innerText = 'Avg: -- ms';
+            if (pGyroMm)  pGyroMm.innerText = 'Min -- / Max --';
+            ipcRenderer.send('poll-monitor-state', true);
+        });
+        if (pollClose) pollClose.addEventListener('click', closePollModal);
+        document.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape' && pollModal.style.display === 'flex') closePollModal();
+        });
+        ipcRenderer.on('poll-monitor-data', (e, d) => {
+            if (pollModal.style.display !== 'flex') return;
+            if (pStickHz) pStickHz.innerText = d.stickHz > 0 ? `${d.stickHz} Hz` : '--- Hz';
+            if (pStickMs) pStickMs.innerText = d.stickAvg > 0 ? `Avg: ${d.stickAvg.toFixed(2)} ms` : 'Avg: -- ms';
+            if (pStickMm) pStickMm.innerText = d.stickAvg > 0 ? `Min ${d.stickMin.toFixed(1)} / Max ${d.stickMax.toFixed(1)}` : 'Min -- / Max --';
+            if (pGyroHz)  pGyroHz.innerText  = d.gyroHz > 0 ? `${d.gyroHz} Hz` : '--- Hz';
+            if (pGyroMs)  pGyroMs.innerText  = d.gyroAvg > 0 ? `Avg: ${d.gyroAvg.toFixed(2)} ms` : 'Avg: -- ms';
+            if (pGyroMm)  pGyroMm.innerText  = d.gyroAvg > 0 ? `Min ${d.gyroMin.toFixed(1)} / Max ${d.gyroMax.toFixed(1)}` : 'Min -- / Max --';
+        });
+    }
+
     // 🟢 상단바 미니 계산기 팝업
     const calcBtn = document.getElementById('calcBtn');
     const calcModal = document.getElementById('mini-calc-modal');
@@ -6469,6 +6721,20 @@ window.addEventListener('DOMContentLoaded', async () => {
         setPair('i-ls-neg-rc-ms', 'v-ls-neg-rc-ms', cfg.LS_NEG_RC_MS ?? 25);
         setPair('i-rs-neg-rc', 'v-rs-neg-rc', cfg.RS_NEG_RC ?? 0.0);
         setPair('i-rs-neg-rc-ms', 'v-rs-neg-rc-ms', cfg.RS_NEG_RC_MS ?? 25);
+        setPair('c-ls-cdamp-en', null, cfg.LS_CDAMP_ENABLE === true);
+        setPair('i-ls-cdamp-pct', 'v-ls-cdamp-pct', cfg.LS_CDAMP_PCT ?? 80);
+        setPair('i-ls-cdamp-ms', 'v-ls-cdamp-ms', cfg.LS_CDAMP_MS ?? 15);
+        setPair('c-rs-cdamp-en', null, cfg.RS_CDAMP_ENABLE === true);
+        setPair('i-rs-cdamp-pct', 'v-rs-cdamp-pct', cfg.RS_CDAMP_PCT ?? 80);
+        setPair('i-rs-cdamp-ms', 'v-rs-cdamp-ms', cfg.RS_CDAMP_MS ?? 15);
+        if (Array.isArray(window._syncStickCdampLocks)) {
+            window._syncStickCdampLocks.forEach(fn => { if (typeof fn === 'function') fn(); });
+        }
+        setPair('i-ls-8way-shape', null, cfg.LS_8WAY_SHAPE || 'OFF');
+        setPair('i-ls-8way-diag', 'v-ls-8way-diag', cfg.LS_8WAY_DIAG ?? 45);
+        setPair('i-rs-8way-shape', null, cfg.RS_8WAY_SHAPE || 'OFF');
+        setPair('i-rs-8way-diag', 'v-rs-8way-diag', cfg.RS_8WAY_DIAG ?? 45);
+        if (typeof window.updateLs8WayUI === 'function') window.updateLs8WayUI();
                 if (window.stickCustomCurves) {
             const defPts = () => [{ x: 25, y: 25 }, { x: 50, y: 50 }, { x: 75, y: 75 }];
             window.stickCustomCurves.ls.mode = cfg.LS_CURVE_MODE || 'STANDARD';
@@ -6485,6 +6751,9 @@ window.addEventListener('DOMContentLoaded', async () => {
 
 
         setPair('i-gyro-space', null, cfg.GYRO_SPACE || 'PLAYER');
+        if (typeof window.updateAnatStatusUI === 'function') {
+            window.updateAnatStatusUI(cfg.ANATOMICAL_UX, cfg.ANATOMICAL_UY);
+        }
         setPair('i-x-src', null, cfg.MOUSE_X_SRC || '1');
         setPair('i-y-src', null, cfg.MOUSE_Y_SRC || '0');
         setPair('i-x-inv', null, !!cfg.INVERT_X);
@@ -6545,6 +6814,15 @@ window.addEventListener('DOMContentLoaded', async () => {
         setPair('c-ydamp-dpad', null, cfg.BTN_YDAMP_DPAD !== false);
         setPair('c-ydamp-extra', null, cfg.BTN_YDAMP_EXTRA !== false);
         setPair('c-ydamp-release', null, cfg.BTN_YDAMP_RELEASE === true);
+        setPair('i-ft-l2-mode', null, cfg.DS_FORCE_L2_MODE || 'OFF');
+        setPair('i-ft-l2-start', 'v-ft-l2-start', cfg.DS_FORCE_L2_START ?? 20);
+        setPair('i-ft-l2-force', 'v-ft-l2-force', cfg.DS_FORCE_L2_FORCE ?? 100);
+        setPair('i-ft-r2-mode', null, cfg.DS_FORCE_R2_MODE || 'OFF');
+        setPair('i-ft-r2-start', 'v-ft-r2-start', cfg.DS_FORCE_R2_START ?? 20);
+        setPair('i-ft-r2-force', 'v-ft-r2-force', cfg.DS_FORCE_R2_FORCE ?? 100);
+        if (Array.isArray(window._syncForceTriggerLocks)) {
+            window._syncForceTriggerLocks.forEach(fn => { if (typeof fn === 'function') fn(); });
+        }
         setPair(null, 'v-pad-hold-ms', cfg.PAD_HOLD_MS ?? 250);
 
         const dzs = cfg.DEADZONES || { 0: 0, 1: 0, 2: 0 };

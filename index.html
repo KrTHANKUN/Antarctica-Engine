@@ -413,6 +413,7 @@
         </div>
         
         <div class="win-ctrl">
+            <button id="pollBtn" class="win-btn" title="실시간 센서 폴링 모니터 열기">POLL</button>
             <button id="calcBtn" class="win-btn" title="미니 계산기 열기">CALC</button>
             <button id="langBtn" class="win-btn" onclick="toggleAppLanguage()">KR</button>
             <button id="updateFwBtn" class="win-btn" style="color: #ffcc00; border: 1px solid rgba(255,204,0,0.45); border-radius: 3px; margin-right: 4px; display: none;">UPDATE FW</button>
@@ -463,10 +464,18 @@
      style="color: #5865F2; border-left-color: #5865F2; font-weight: bold;">
     DISCORD
 </div>
-            <div style="margin-top: auto; padding: 15px; font-size: 10px; color: var(--dim); border-top: 1px solid #222; opacity: 0.6;">
-                <span style="color: var(--accent); font-weight: bold;">Antarctica Engine v4.0</span><br>
-                Co-developed by THANKUN & Gemini
+                        <div style="margin-top: auto; padding: 15px; font-size: 10px; line-height: 1.5; color: var(--dim); border-top: 1px solid #222; opacity: 0.75;">
+                <span style="color: var(--accent); font-weight: bold;">Antarctica Engine v4.0.2</span><br>
+                Co-developed by THANKUN &amp; Gemini
+                <div style="margin-top: 8px; padding-top: 8px; border-top: 1px dashed #222; font-size: 9px; color: #777;">
+                    Licensed under
+                    <a href="https://github.com/KrTHANKUN/Antarctica-Engine" onclick="event.preventDefault(); openExternalLink(this.href);" style="color: #aaa; text-decoration: underline;">GPLv3+</a><br>
+                    Uses
+                    <a href="https://github.com/Alia5/VIIPER" onclick="event.preventDefault(); openExternalLink(this.href);" style="color: #aaa; text-decoration: underline;">libVIIPER</a>
+                    by Alia5 (GPLv3+)
+                </div>
             </div>
+
         </div>
         <div id="content-container" style="flex:1; overflow-y:auto; position:relative;">
             <!-- 🟢 [신규] 게임패드 6슬롯 통합 프로필 공통 바 (DASHBOARD / ADVANCED / HAPTIC EQ / KEY MAPPING 공용) -->
@@ -1036,6 +1045,15 @@
         <!-- 👆👆 신규 추가 끝 👆👆 -->
         <!-- 👆👆 신규 코드 끝 👆👆 -->
                    <div id="vds4-sens-box" style="display: none; margin-top: 15px;">
+                        <!-- 🟢 [Fair-Play] 스틱 자이로 상시 경고 -->
+                        <div style="margin-bottom: 12px; padding: 9px 11px; background: rgba(255, 204, 0, 0.06); border: 1px solid rgba(255, 204, 0, 0.35); border-radius: 6px; font-size: 10px; color: #ffcc00; line-height: 1.55;">
+                            ⚠️ <b>주의:</b> 스틱 자이로(Stick Emulation)는 <b>싱글플레이·협동 게임 및 접근성 보조 전용</b>입니다. 경쟁 PvP/FPS 게임에서 에임 어시스트와 함께 사용할 경우 운영정책 위반(제재) 사유가 될 수 있으며, 일부 경쟁 게임에서는 안전을 위해 자동 차단됩니다.
+                        </div>
+                        <!-- 🟢 [Fair-Play Guard] 차단 게임 감지 시 노출 -->
+                        <div id="stick-guard-banner" style="display: none; margin-bottom: 12px; padding: 9px 11px; background: rgba(255, 68, 68, 0.12); border: 1px solid #ff4444; border-radius: 6px; font-size: 11px; color: #ff6666; font-weight: bold;">
+                            🛡️ Fair-Play Guard: <span id="stick-guard-game" style="color: #fff;"></span> 감지됨 — 스틱 자이로가 자동 비활성화되었습니다.
+                        </div>
+
                         <div class="label-row">
                             <label style="color: #a3ff12;">Stick to Gyro Sensitivity (스틱 감도 배율)</label>
                             <input type="number" id="v-vds4-sens" class="sync-input" step="1.0" style="color: #a3ff12;">
@@ -1203,7 +1221,7 @@
                 </div>
 
                 <!-- 🟢 [신규] 대시보드 독립 아날로그 스틱 튜닝 & 1D 라이브 그래프 카드 -->
-                <div class="card" id="stick-tuning-card" style="margin-bottom: 20px; padding: 18px; border-left: 3px solid #4dd0e1;">
+                <div class="card" id="stick-tuning-card" style="margin-bottom: 20px; padding: 18px; border-left: 3px solid var(--accent);">
                     <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;">
                         <h3 style="margin: 0; font-size: 14px; letter-spacing: 0.5px;">ANALOG STICK TUNING (독립 스틱 파이프라인)</h3>
                         <span style="font-size: 10px; color: var(--dim);">X: 물리 기울기(%) · Y: 최종 출력(%)</span>
@@ -1277,6 +1295,23 @@
                                         <input type="range" id="i-ls-neg-rc-ms" min="10" max="60" step="1" value="25">
                                     </div>
                                 </div>
+                                <div style="margin-top: 8px; padding-top: 8px; border-top: 1px dashed #2a2a2a;">
+                                    <div class="label-row" style="margin-bottom: 4px;">
+                                        <label style="color: var(--accent); cursor: pointer; display: flex; align-items: center; gap: 5px;">
+                                            <input type="checkbox" id="c-ls-cdamp-en" style="accent-color: var(--accent); cursor: pointer;"> CLICK DELTA DAMPING (클릭 튐 억제)
+                                        </label>
+                                    </div>
+                                    <div id="ls-cdamp-box" style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px; transition: 0.2s;">
+                                        <div>
+                                            <div class="label-row" style="margin-bottom: 2px;"><label>CUT %</label><input type="number" id="v-ls-cdamp-pct" class="sync-input" min="0" max="100" step="5" value="80" style="width: 52px; height: 20px; font-size: 11px;"></div>
+                                            <input type="range" id="i-ls-cdamp-pct" min="0" max="100" step="5" value="80">
+                                        </div>
+                                        <div>
+                                            <div class="label-row" style="margin-bottom: 2px;"><label>TIME (ms)</label><input type="number" id="v-ls-cdamp-ms" class="sync-input" min="5" max="200" step="1" value="15" style="width: 52px; height: 20px; font-size: 11px;"></div>
+                                            <input type="range" id="i-ls-cdamp-ms" min="5" max="200" step="1" value="15">
+                                        </div>
+                                    </div>
+                                </div>
                             </div>
                         </div>
 
@@ -1347,24 +1382,118 @@
                                         <input type="range" id="i-rs-neg-rc-ms" min="10" max="60" step="1" value="25">
                                     </div>
                                 </div>
+                                <div style="margin-top: 8px; padding-top: 8px; border-top: 1px dashed #2a2a2a;">
+                                    <div class="label-row" style="margin-bottom: 4px;">
+                                        <label style="color: var(--accent); cursor: pointer; display: flex; align-items: center; gap: 5px;">
+                                            <input type="checkbox" id="c-rs-cdamp-en" style="accent-color: var(--accent); cursor: pointer;"> CLICK DELTA DAMPING (클릭 튐 억제)
+                                        </label>
+                                    </div>
+                                    <div id="rs-cdamp-box" style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px; transition: 0.2s;">
+                                        <div>
+                                            <div class="label-row" style="margin-bottom: 2px;"><label>CUT %</label><input type="number" id="v-rs-cdamp-pct" class="sync-input" min="0" max="100" step="5" value="80" style="width: 52px; height: 20px; font-size: 11px;"></div>
+                                            <input type="range" id="i-rs-cdamp-pct" min="0" max="100" step="5" value="80">
+                                        </div>
+                                        <div>
+                                            <div class="label-row" style="margin-bottom: 2px;"><label>TIME (ms)</label><input type="number" id="v-rs-cdamp-ms" class="sync-input" min="5" max="200" step="1" value="15" style="width: 52px; height: 20px; font-size: 11px;"></div>
+                                            <input type="range" id="i-rs-cdamp-ms" min="5" max="200" step="1" value="15">
+                                        </div>
+                                    </div>
+                                </div>
                             </div>
                         </div>
                     </div>
                 </div>
+
+                <!-- 🟢 [신규] DualSense 전용 강제 어댑티브 트리거 (L2 / R2) -->
+                <div class="card" id="force-trigger-card" style="display: none; margin-bottom: 20px; padding: 18px; border-left: 3px solid var(--accent);">
+                    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;">
+                        <h3 style="margin: 0; font-size: 14px; letter-spacing: 0.5px;">FORCE ADAPTIVE TRIGGERS (DualSense 전용)</h3>
+                        <span style="font-size: 10px; color: var(--dim);">* 게임 지원 여부와 무관하게 L2/R2 물리 트리거 감각을 강제 설정합니다. (OFF 시 게임 기본)</span>
+                    </div>
+
+                    <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 18px;">
+                        <!-- L2 -->
+                        <div style="background: rgba(255,255,255,0.02); padding: 12px; border-radius: 8px; border: 1px solid #262626;">
+                            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px;">
+                                <span style="font-size: 11px; font-weight: bold; color: var(--accent);">L2 TRIGGER</span>
+                                <select id="i-ft-l2-mode" style="width: 175px; background: #1a1a1a; color: #fff; border: 1px solid #333; padding: 3px 6px; border-radius: 4px; font-size: 10px; font-weight: bold;">
+                                    <option value="OFF">OFF (기본 / 게임 위임)</option>
+                                    <option value="HARD_STOP">Hard Stop (숏트리거 벽)</option>
+                                    <option value="CLICKY">Clicky (딸깍이 클릭감)</option>
+                                    <option value="VIBRATION">Vibration (진동 저항)</option>
+                                </select>
+                            </div>
+                            <div id="ft-l2-sliders" style="transition: 0.2s;">
+                                <div style="margin-bottom: 6px;">
+                                    <div class="label-row" style="margin-bottom: 2px;">
+                                        <label>START DEPTH % (시작 깊이)</label>
+                                        <input type="number" id="v-ft-l2-start" class="sync-input" min="5" max="90" step="1" value="20" style="width: 58px; height: 20px; font-size: 11px;">
+                                    </div>
+                                    <input type="range" id="i-ft-l2-start" min="5" max="90" step="1" value="20">
+                                </div>
+                                <div>
+                                    <div class="label-row" style="margin-bottom: 2px;">
+                                        <label>FORCE % (저항 강도)</label>
+                                        <input type="number" id="v-ft-l2-force" class="sync-input" min="10" max="100" step="5" value="100" style="width: 58px; height: 20px; font-size: 11px;">
+                                    </div>
+                                    <input type="range" id="i-ft-l2-force" min="10" max="100" step="5" value="100">
+                                </div>
+                            </div>
+                        </div>
+
+                        <!-- R2 -->
+                        <div style="background: rgba(255,255,255,0.02); padding: 12px; border-radius: 8px; border: 1px solid #262626;">
+                            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px;">
+                                <span style="font-size: 11px; font-weight: bold; color: var(--accent);">R2 TRIGGER</span>
+                                <select id="i-ft-r2-mode" style="width: 175px; background: #1a1a1a; color: #fff; border: 1px solid #333; padding: 3px 6px; border-radius: 4px; font-size: 10px; font-weight: bold;">
+                                    <option value="OFF">OFF (기본 / 게임 위임)</option>
+                                    <option value="HARD_STOP">Hard Stop (숏트리거 벽)</option>
+                                    <option value="CLICKY">Clicky (딸깍이 클릭감)</option>
+                                    <option value="VIBRATION">Vibration (진동 저항)</option>
+                                </select>
+                            </div>
+                            <div id="ft-r2-sliders" style="transition: 0.2s;">
+                                <div style="margin-bottom: 6px;">
+                                    <div class="label-row" style="margin-bottom: 2px;">
+                                        <label>START DEPTH % (시작 깊이)</label>
+                                        <input type="number" id="v-ft-r2-start" class="sync-input" min="5" max="90" step="1" value="20" style="width: 58px; height: 20px; font-size: 11px;">
+                                    </div>
+                                    <input type="range" id="i-ft-r2-start" min="5" max="90" step="1" value="20">
+                                </div>
+                                <div>
+                                    <div class="label-row" style="margin-bottom: 2px;">
+                                        <label>FORCE % (저항 강도)</label>
+                                        <input type="number" id="v-ft-r2-force" class="sync-input" min="10" max="100" step="5" value="100" style="width: 58px; height: 20px; font-size: 11px;">
+                                    </div>
+                                    <input type="range" id="i-ft-r2-force" min="10" max="100" step="5" value="100">
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
                 <div class="card" id="gyro-space-card" style="margin-bottom: 15px; padding: 15px;">
                     <!-- 🟢 [신규] 3DoF Gyro Space (Local / Player / World) -->
                     <div id="gyro-space-top-block" style="margin-bottom: 14px; padding-bottom: 12px; border-bottom: 1px dashed #2a2a2a;">
                         <div style="display: flex; justify-content: space-between; align-items: center; gap: 12px;">
                             <label style="color: var(--accent); font-size: 11px;">GYRO SPACE (3DoF 좌표계)</label>
-                            <select id="i-gyro-space" style="width: 260px; background: #1a1a1a; color: var(--accent); border: 1px solid #333; padding: 4px 8px; border-radius: 4px; font-size: 11px; font-weight: bold;">
+                            <select id="i-gyro-space" style="width: 280px; background: #1a1a1a; color: var(--accent); border: 1px solid #333; padding: 4px 8px; border-radius: 4px; font-size: 11px; font-weight: bold;">
                                 <option value="LOCAL">Local Space (컨트롤러 자체 축)</option>
-                                <option value="PLAYER">Player Space (중력 수평 · 권장)</option>
+                                <option value="PLAYER">Player Space (중력 수평)</option>
                                 <option value="WORLD">World Space (지면 완전 고정)</option>
+                                <option value="SOFT_HORIZON">Soft-Horizon (클램프드 수평 · 입문 권장)</option>
+                                <option value="ANATOMICAL">Anatomical Space (손목 축 학습 · 0ms)</option>
                             </select>
                         </div>
                         <p id="gyro-space-desc" style="font-size: 10px; color: var(--dim); margin-top: 6px; margin-bottom: 0;">
                             * 컨트롤러 자체 축(Yaw / Roll) 기준으로 출력합니다.
                         </p>
+                        <div id="anatomical-calib-bar" style="display: none; margin-top: 10px; padding: 8px 10px; background: rgba(163,255,18,0.05); border: 1px dashed var(--accent); border-radius: 6px; justify-content: space-between; align-items: center; gap: 10px;">
+                            <span id="anat-calib-status" style="font-size: 10px; color: #ddd; font-family: monospace;">학습된 축: 기본값 (Yaw / Pitch)</span>
+                            <button id="anatCalibBtn" class="win-btn" style="border: 1px solid var(--accent); border-radius: 4px; padding: 3px 10px; font-size: 10px; white-space: nowrap;">
+                                CALIBRATE WRIST AXES (10s)
+                            </button>
+                        </div>
                     </div>
 
                     <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 20px;">
@@ -1750,7 +1879,7 @@
                             <h3 style="margin:0; color:var(--accent); font-size: 14px; letter-spacing: 1px;">VIRTUAL DUALSENSE HAPTIC BRIDGE</h3>
                             <div style="font-size: 10px; color: var(--dim); margin-top: 3px;">* Virtual DSE 모드에서 게임이 보내는 4ch 햅틱 · 내장 스피커 · 무선 럼블 · 어댑티브 트리거를 실시간 튜닝합니다.</div>
                         </div>
-                        <label style="cursor:pointer; font-size: 12px; font-weight: bold; color: #ffcc00; display: flex; align-items: center; gap: 6px;">
+                        <label style="cursor:pointer; font-size: 12px; font-weight: bold; color: #ffcc00; display: flex; align-items: center; gap: 6px;" title="DualSense 및 트리거 진동 지원 서드파티 패드 전용입니다. 일반 패드는 꺼두셔도 됩니다.">
                             <input type="checkbox" id="c-ds-trig-enable" checked style="accent-color: #ffcc00;"> ADAPTIVE TRIGGERS
                         </label>
                     </div>
@@ -1853,6 +1982,17 @@
 
                     <hr style="border:0.5px solid #222; margin: 15px 0;">
 
+                    <div id="h-target-bar" style="display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 14px; background: rgba(255,255,255,0.02); padding: 8px 12px; border-radius: 6px; border: 1px solid #262626;">
+                        <label style="font-size: 11px; color: var(--accent); font-weight: bold; white-space: nowrap;">AUDIO TARGET (캡처 대상)</label>
+                        <div style="display: flex; gap: 8px; align-items: center; flex: 1; justify-content: flex-end;">
+                            <select id="i-h-target" style="max-width: 340px; font-size: 11px; padding: 4px 8px; background: #000; border: 1px solid #333; color: #fff; font-weight: bold;">
+                                <option value="ALL">System All (시스템 전체 사운드)</option>
+                                <option value="AUTO">Auto Foreground (현재 활성 창 자동 추적)</option>
+                            </select>
+                            <button id="refreshHapticProcBtn" class="win-btn" style="border: 1px solid #444; border-radius: 4px; padding: 2px 10px; font-size: 10px;">↻ SCAN</button>
+                        </div>
+                    </div>
+
                     <!-- 🟢 [신규] 실시간 햅틱 오실로스코프 캔버스 -->
                     <div style="display: flex; justify-content: center; width: 100%; margin-bottom: 20px;">
                         <canvas id="hapticScopeCanvas" style="width: 100%; height: 160px; background: #111; border: 1px solid #333; border-radius: 6px; box-shadow: inset 0 0 20px rgba(0,0,0,0.8);"></canvas>
@@ -1942,10 +2082,25 @@
                                 </div>
                             </div>
                         </div>
+
+                        <!-- 5. NATIVE DUCKING (게임 진동 우선 덕킹) -->
+                        <div id="h-duck-row" style="display: flex; gap: 20px; transition: 0.2s;">
+                            <div style="flex: 1;">
+                                <div class="label-row" style="display: flex; justify-content: space-between; margin-bottom: 5px;">
+                                    <label style="font-size: 11px; font-weight: bold; color: #ffcc00;">NATIVE RUMBLE DUCKING % (게임 진동 우선 덕킹)</label>
+                                    <span style="font-size: 10px; color: var(--dim);">피격/발사 진동 씹힘 방지 (0%=끄기 · 100%=완전 양보)</span>
+                                </div>
+                                <div style="display: flex; align-items: center; gap: 10px;">
+                                    <input type="range" id="i-h-duck" min="0" max="100" step="5" value="60" style="flex:1; accent-color: #ffcc00;">
+                                    <input type="number" id="v-h-duck" min="0" max="100" step="5" value="60" style="width: 60px; background: #000; border: 1px solid #333; color: #ffcc00; text-align: center; border-radius: 4px; font-size: 11px;">
+                                </div>
+                            </div>
+                        </div>
                     </div>
                 </div>
-                <p style="font-size: 10px; color: var(--accent); margin-top: -5px;">
-                    * Powered by WASAPI Loopback: 스테레오 믹스 없이 USB DAC, 무선 게이밍 헤드셋 등 모든 사운드 출력 장치에서 무설정으로 바로 동작합니다.
+                <p style="font-size: 10px; color: var(--accent); margin-top: -5px; line-height: 1.6;">
+                    * Powered by WASAPI Loopback: 스테레오 믹스 없이 USB DAC, 무선 게이밍 헤드셋 등 모든 사운드 출력 장치에서 무설정으로 바로 동작합니다.<br>
+                    <span style="color: var(--dim);">* TIP: 듀얼센스 햅틱 지원 게임(Virtual DSE)에서는 위 <b>HAPTIC BRIDGE</b> 단독 사용을, 진동이 없거나 밋밋한 게임에서는 아래 <b>WASAPI ENGINE</b> 활성화를 권장합니다.</span>
                 </p>
             </div>
             <!-- [신규 탭] KEY MAPPING & PROFILES -->
@@ -2026,16 +2181,39 @@
                                 </div>
                             </div>
 
-                            <!-- 3. LS 4방향 개별 매핑 -->
-                            <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px; background: #0b0b0b; padding: 12px; border-radius: 6px; border: 1px solid #222;">
-                                <div><label style="font-size: 10px; color: var(--dim);">LS - UP</label><input type="text" id="v-ls-up" class="mapping-input-key" style="width: 100%; font-size: 11px; box-sizing: border-box;" placeholder="Key..." readonly onclick="this.placeholder='Listening...'; this.value=''; this.focus();" data-stick-id="v-ls-up"
-></div>
-                                <div><label style="font-size: 10px; color: var(--dim);">LS - DOWN</label><input type="text" id="v-ls-down" class="mapping-input-key" style="width: 100%; font-size: 11px; box-sizing: border-box;" placeholder="Key..." readonly onclick="this.placeholder='Listening...'; this.value=''; this.focus();" data-stick-id="v-ls-down"
-></div>
-                                <div><label style="font-size: 10px; color: var(--dim);">LS - LEFT</label><input type="text" id="v-ls-left" class="mapping-input-key" style="width: 100%; font-size: 11px; box-sizing: border-box;" placeholder="Key..." readonly onclick="this.placeholder='Listening...'; this.value=''; this.focus();" data-stick-id="v-ls-left"
-></div>
-                                <div><label style="font-size: 10px; color: var(--dim);">LS - RIGHT</label><input type="text" id="v-ls-right" class="mapping-input-key" style="width: 100%; font-size: 11px; box-sizing: border-box;" placeholder="Key..." readonly onclick="this.placeholder='Listening...'; this.value=''; this.focus();" data-stick-id="v-ls-right"
-></div>
+                            <!-- 3. LS 8-Way Gate & 방향 개별 매핑 -->
+                            <div style="background: rgba(255,204,0,0.05); padding: 10px; border-radius: 6px; border-left: 3px solid #ffcc00; margin-bottom: 12px;">
+                                <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px;">
+                                    <span style="font-size: 10px; color: #ffcc00; font-weight: bold;">8-WAY GATE (방향키 게이트)</span>
+                                    <select id="i-ls-8way-shape" style="width: 120px; background: #111; color: #ffcc00; border: 1px solid #444; padding: 2px 6px; font-size: 10px; font-weight: bold; border-radius: 4px;">
+                                        <option value="OFF">OFF (기본)</option>
+                                        <option value="SQUARE">Square (4각)</option>
+                                        <option value="OCTAGON">Octagon (8각)</option>
+                                        <option value="CIRCLE">Circle (원형)</option>
+                                        <option value="CROSS">Cross (4-Way)</option>
+                                    </select>
+                                </div>
+                                <div id="ls-8way-diag-box" style="display: none; margin-top: 8px;">
+                                    <div class="label-row" style="margin-bottom: 2px;">
+                                        <label style="font-size: 9px; color: #ccc;">DIAGONAL WIDTH ° (대각선 폭)</label>
+                                        <input type="number" id="v-ls-8way-diag" class="sync-input" min="15" max="65" step="1" value="45" style="width: 48px; height: 18px; font-size: 10px; color: #ffcc00;">
+                                    </div>
+                                    <input type="range" id="i-ls-8way-diag" min="15" max="65" step="1" value="45" style="accent-color: #ffcc00; margin-bottom: 0;">
+                                </div>
+                            </div>
+                            <div style="background: #0b0b0b; padding: 12px; border-radius: 6px; border: 1px solid #222;">
+                                <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px;">
+                                    <div><label style="font-size: 10px; color: var(--dim);">LS - UP</label><input type="text" id="v-ls-up" class="mapping-input-key" style="width: 100%; font-size: 11px; box-sizing: border-box;" placeholder="Key..." readonly onclick="this.placeholder='Listening...'; this.value=''; this.focus();" data-stick-id="v-ls-up"></div>
+                                    <div><label style="font-size: 10px; color: var(--dim);">LS - DOWN</label><input type="text" id="v-ls-down" class="mapping-input-key" style="width: 100%; font-size: 11px; box-sizing: border-box;" placeholder="Key..." readonly onclick="this.placeholder='Listening...'; this.value=''; this.focus();" data-stick-id="v-ls-down"></div>
+                                    <div><label style="font-size: 10px; color: var(--dim);">LS - LEFT</label><input type="text" id="v-ls-left" class="mapping-input-key" style="width: 100%; font-size: 11px; box-sizing: border-box;" placeholder="Key..." readonly onclick="this.placeholder='Listening...'; this.value=''; this.focus();" data-stick-id="v-ls-left"></div>
+                                    <div><label style="font-size: 10px; color: var(--dim);">LS - RIGHT</label><input type="text" id="v-ls-right" class="mapping-input-key" style="width: 100%; font-size: 11px; box-sizing: border-box;" placeholder="Key..." readonly onclick="this.placeholder='Listening...'; this.value=''; this.focus();" data-stick-id="v-ls-right"></div>
+                                </div>
+                                <div id="ls-diag-keys" style="display: none; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 10px; padding-top: 10px; border-top: 1px dashed #2a2a2a;">
+                                    <div><label style="font-size: 10px; color: #ffcc00;">LS - UP-LEFT (↖)</label><input type="text" id="v-ls-ul" class="mapping-input-key" style="width: 100%; font-size: 11px; box-sizing: border-box;" placeholder="Auto (↑+←)" readonly onclick="this.placeholder='Listening...'; this.value=''; this.focus();" data-stick-id="v-ls-ul"></div>
+                                    <div><label style="font-size: 10px; color: #ffcc00;">LS - UP-RIGHT (↗)</label><input type="text" id="v-ls-ur" class="mapping-input-key" style="width: 100%; font-size: 11px; box-sizing: border-box;" placeholder="Auto (↑+→)" readonly onclick="this.placeholder='Listening...'; this.value=''; this.focus();" data-stick-id="v-ls-ur"></div>
+                                    <div><label style="font-size: 10px; color: #ffcc00;">LS - DOWN-LEFT (↙)</label><input type="text" id="v-ls-dl" class="mapping-input-key" style="width: 100%; font-size: 11px; box-sizing: border-box;" placeholder="Auto (↓+←)" readonly onclick="this.placeholder='Listening...'; this.value=''; this.focus();" data-stick-id="v-ls-dl"></div>
+                                    <div><label style="font-size: 10px; color: #ffcc00;">LS - DOWN-RIGHT (↘)</label><input type="text" id="v-ls-dr" class="mapping-input-key" style="width: 100%; font-size: 11px; box-sizing: border-box;" placeholder="Auto (↓+→)" readonly onclick="this.placeholder='Listening...'; this.value=''; this.focus();" data-stick-id="v-ls-dr"></div>
+                                </div>
                             </div>
                         </div>
 
@@ -2073,16 +2251,39 @@
                                 </div>
                             </div>
 
-                            <!-- RS 4방향 개별 매핑 -->
-                            <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px; background: #0b0b0b; padding: 12px; border-radius: 6px; border: 1px solid #222;">
-                                <div><label style="font-size: 10px; color: var(--dim);">RS - UP</label><input type="text" id="v-rs-up" class="mapping-input-key" style="width: 100%; font-size: 11px; box-sizing: border-box;" placeholder="Key..." readonly onclick="this.placeholder='Listening...'; this.value=''; this.focus();" data-stick-id="v-rs-up"
-></div>
-                                <div><label style="font-size: 10px; color: var(--dim);">RS - DOWN</label><input type="text" id="v-rs-down" class="mapping-input-key" style="width: 100%; font-size: 11px; box-sizing: border-box;" placeholder="Key..." readonly onclick="this.placeholder='Listening...'; this.value=''; this.focus();" data-stick-id="v-rs-down"
-></div>
-                                <div><label style="font-size: 10px; color: var(--dim);">RS - LEFT</label><input type="text" id="v-rs-left" class="mapping-input-key" style="width: 100%; font-size: 11px; box-sizing: border-box;" placeholder="Key..." readonly onclick="this.placeholder='Listening...'; this.value=''; this.focus();" data-stick-id="v-rs-left"
-></div>
-                                <div><label style="font-size: 10px; color: var(--dim);">RS - RIGHT</label><input type="text" id="v-rs-right" class="mapping-input-key" style="width: 100%; font-size: 11px; box-sizing: border-box;" placeholder="Key..." readonly onclick="this.placeholder='Listening...'; this.value=''; this.focus();" data-stick-id="v-rs-right"
-></div>
+                            <!-- RS 8-Way Gate & 방향 개별 매핑 -->
+                            <div style="background: rgba(255,204,0,0.05); padding: 10px; border-radius: 6px; border-left: 3px solid #ffcc00; margin-bottom: 12px;">
+                                <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px;">
+                                    <span style="font-size: 10px; color: #ffcc00; font-weight: bold;">8-WAY GATE (방향키 게이트)</span>
+                                    <select id="i-rs-8way-shape" style="width: 120px; background: #111; color: #ffcc00; border: 1px solid #444; padding: 2px 6px; font-size: 10px; font-weight: bold; border-radius: 4px;">
+                                        <option value="OFF">OFF (기본)</option>
+                                        <option value="SQUARE">Square (4각)</option>
+                                        <option value="OCTAGON">Octagon (8각)</option>
+                                        <option value="CIRCLE">Circle (원형)</option>
+                                        <option value="CROSS">Cross (4-Way)</option>
+                                    </select>
+                                </div>
+                                <div id="rs-8way-diag-box" style="display: none; margin-top: 8px;">
+                                    <div class="label-row" style="margin-bottom: 2px;">
+                                        <label style="font-size: 9px; color: #ccc;">DIAGONAL WIDTH ° (대각선 폭)</label>
+                                        <input type="number" id="v-rs-8way-diag" class="sync-input" min="15" max="65" step="1" value="45" style="width: 48px; height: 18px; font-size: 10px; color: #ffcc00;">
+                                    </div>
+                                    <input type="range" id="i-rs-8way-diag" min="15" max="65" step="1" value="45" style="accent-color: #ffcc00; margin-bottom: 0;">
+                                </div>
+                            </div>
+                            <div style="background: #0b0b0b; padding: 12px; border-radius: 6px; border: 1px solid #222;">
+                                <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px;">
+                                    <div><label style="font-size: 10px; color: var(--dim);">RS - UP</label><input type="text" id="v-rs-up" class="mapping-input-key" style="width: 100%; font-size: 11px; box-sizing: border-box;" placeholder="Key..." readonly onclick="this.placeholder='Listening...'; this.value=''; this.focus();" data-stick-id="v-rs-up"></div>
+                                    <div><label style="font-size: 10px; color: var(--dim);">RS - DOWN</label><input type="text" id="v-rs-down" class="mapping-input-key" style="width: 100%; font-size: 11px; box-sizing: border-box;" placeholder="Key..." readonly onclick="this.placeholder='Listening...'; this.value=''; this.focus();" data-stick-id="v-rs-down"></div>
+                                    <div><label style="font-size: 10px; color: var(--dim);">RS - LEFT</label><input type="text" id="v-rs-left" class="mapping-input-key" style="width: 100%; font-size: 11px; box-sizing: border-box;" placeholder="Key..." readonly onclick="this.placeholder='Listening...'; this.value=''; this.focus();" data-stick-id="v-rs-left"></div>
+                                    <div><label style="font-size: 10px; color: var(--dim);">RS - RIGHT</label><input type="text" id="v-rs-right" class="mapping-input-key" style="width: 100%; font-size: 11px; box-sizing: border-box;" placeholder="Key..." readonly onclick="this.placeholder='Listening...'; this.value=''; this.focus();" data-stick-id="v-rs-right"></div>
+                                </div>
+                                <div id="rs-diag-keys" style="display: none; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 10px; padding-top: 10px; border-top: 1px dashed #2a2a2a;">
+                                    <div><label style="font-size: 10px; color: #ffcc00;">RS - UP-LEFT (↖)</label><input type="text" id="v-rs-ul" class="mapping-input-key" style="width: 100%; font-size: 11px; box-sizing: border-box;" placeholder="Auto (↑+←)" readonly onclick="this.placeholder='Listening...'; this.value=''; this.focus();" data-stick-id="v-rs-ul"></div>
+                                    <div><label style="font-size: 10px; color: #ffcc00;">RS - UP-RIGHT (↗)</label><input type="text" id="v-rs-ur" class="mapping-input-key" style="width: 100%; font-size: 11px; box-sizing: border-box;" placeholder="Auto (↑+→)" readonly onclick="this.placeholder='Listening...'; this.value=''; this.focus();" data-stick-id="v-rs-ur"></div>
+                                    <div><label style="font-size: 10px; color: #ffcc00;">RS - DOWN-LEFT (↙)</label><input type="text" id="v-rs-dl" class="mapping-input-key" style="width: 100%; font-size: 11px; box-sizing: border-box;" placeholder="Auto (↓+←)" readonly onclick="this.placeholder='Listening...'; this.value=''; this.focus();" data-stick-id="v-rs-dl"></div>
+                                    <div><label style="font-size: 10px; color: #ffcc00;">RS - DOWN-RIGHT (↘)</label><input type="text" id="v-rs-dr" class="mapping-input-key" style="width: 100%; font-size: 11px; box-sizing: border-box;" placeholder="Auto (↓+→)" readonly onclick="this.placeholder='Listening...'; this.value=''; this.focus();" data-stick-id="v-rs-dr"></div>
+                                </div>
                             </div>
                         </div>
 
@@ -2911,7 +3112,37 @@
         </div>
     </div>
 
+    <!-- 수정 후 -->
+    <!-- 🟢 [v4.0.2] 실시간 센서 폴링 모니터 미니 팝업 -->
+    <div id="poll-monitor-modal" class="rename-overlay">
+        <div class="rename-box" style="width: 380px; padding: 18px;">
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; border-bottom: 1px solid #222; padding-bottom: 8px;">
+                <span style="color: var(--accent); font-weight: 800; font-size: 13px;">SENSOR POLLING MONITOR</span>
+                <button id="poll-close-btn" class="vk-close-btn">✕</button>
+            </div>
+            <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 12px;">
+                <div style="background: #161616; border: 1px solid #2c2c2c; border-radius: 8px; padding: 12px;">
+                    <div style="font-size: 10px; font-weight: bold; color: #ffcc00; margin-bottom: 4px;">STICK / PAD</div>
+                    <div id="poll-stick-hz" style="font-size: 22px; font-weight: 900; color: #fff; font-family: monospace;">--- Hz</div>
+                    <div id="poll-stick-ms" style="font-size: 10px; color: #aaa; font-family: monospace; margin-top: 4px;">Avg: -- ms</div>
+                    <div id="poll-stick-mm" style="font-size: 9px; color: #666; font-family: monospace; margin-top: 2px;">Min -- / Max --</div>
+                </div>
+                <div style="background: #161616; border: 1px solid #2c2c2c; border-radius: 8px; padding: 12px;">
+                    <div style="font-size: 10px; font-weight: bold; color: var(--accent); margin-bottom: 4px;">GYRO SENSOR</div>
+                    <div id="poll-gyro-hz" style="font-size: 22px; font-weight: 900; color: var(--accent); font-family: monospace;">--- Hz</div>
+                    <div id="poll-gyro-ms" style="font-size: 10px; color: #aaa; font-family: monospace; margin-top: 4px;">Avg: -- ms</div>
+                    <div id="poll-gyro-mm" style="font-size: 9px; color: #666; font-family: monospace; margin-top: 2px;">Min -- / Max --</div>
+                </div>
+            </div>
+            <div style="font-size: 10px; color: var(--dim); line-height: 1.5; text-align: left; background: #101010; padding: 8px 10px; border-radius: 6px; border: 1px dashed #2a2a2a;">
+                * <b>STICK / PAD</b>는 스틱을 빙글빙글 돌릴 때 측정되며, <b>GYRO</b>는 실시간 자동 측정됩니다.<br>
+                * 센서 갱신 주기(Hz) 측정용이며 물리 입력 지연(레이턴시)과는 다릅니다.
+            </div>
+        </div>
+    </div>
+
     <!-- 🟢 [신규] 미니 계산기 팝업 모달 -->
+
     <div id="mini-calc-modal" class="rename-overlay">
         <div class="rename-box" style="width: 280px; padding: 18px;">
             <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px;">

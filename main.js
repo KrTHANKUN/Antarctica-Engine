@@ -248,6 +248,65 @@ const {
 } = require('serialport');
 const { exec, execSync, execFile, execFileSync } = require('child_process');
 
+// 🟢 [Fair-Play Guard] 경쟁 FPS 감지 시 스틱 자이로 자동 차단
+const STICK_GYRO_BLOCKLIST = [
+    { exe: 'discovery.exe', name: 'The Finals' },
+    { exe: 'discovery-win64-shipping.exe', name: 'The Finals' },
+    { exe: 'cod.exe', name: 'Call of Duty' },
+    { exe: 'cod22-cod.exe', name: 'Call of Duty' },
+    { exe: 'modernwarfare.exe', name: 'Call of Duty' },
+    { exe: 'r5apex.exe', name: 'Apex Legends' },
+    { exe: 'r5apex_dx12.exe', name: 'Apex Legends' }
+];
+
+let blockedStickGyroGame = null;
+let stickGuardTimer = null;
+let isScanningGuard = false;
+
+function broadcastStickGuardStatus() {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('stick-gyro-guard', { blockedGame: blockedStickGyroGame });
+    }
+}
+
+function pollStickGyroGuard() {
+    if (isScanningGuard) return;
+    if (currentAppMode !== 'PAD' && currentAppMode !== 'VIRTUAL') {
+        if (blockedStickGyroGame !== null) {
+            blockedStickGyroGame = null;
+            broadcastStickGuardStatus();
+        }
+        return;
+    }
+
+    isScanningGuard = true;
+    execFile('tasklist', ['/FO', 'CSV', '/NH'], { windowsHide: true, timeout: 2000 }, (err, stdout) => {
+        isScanningGuard = false;
+        if (err || !stdout) return;
+
+        const lower = stdout.toLowerCase();
+        let found = null;
+        for (let i = 0; i < STICK_GYRO_BLOCKLIST.length; i++) {
+            if (lower.includes(`"${STICK_GYRO_BLOCKLIST[i].exe}"`)) {
+                found = STICK_GYRO_BLOCKLIST[i].name;
+                break;
+            }
+        }
+
+        if (found !== blockedStickGyroGame) {
+            blockedStickGyroGame = found;
+            if (found) {
+                global.gyroOverflowX = 0;
+                global.gyroOverflowY = 0;
+                console.log(`🛡️ [Fair-Play Guard] ${found} 감지 -> 스틱 자이로 자동 차단`);
+            } else {
+                console.log(`🛡️ [Fair-Play Guard] 차단 해제`);
+            }
+            broadcastStickGuardStatus();
+        }
+    });
+}
+
 // 💥 [핵심 픽스 1] 앱이 켜지자마자 무조건 가상 패드부터 다 죽여서 SDL 엔진의 오작동(가로채기)을 완벽 차단!
 try { execSync('taskkill /F /IM usbip.exe'); } catch (e) {}
 
@@ -438,6 +497,8 @@ function createStickPipeState() {
         rcLpfY: 0.0,
         outX: 0.0,
         outY: 0.0,
+        prevOutX: 0.0,
+        prevOutY: 0.0,
         rawPct: 0.0,
         outPct: 0.0
     };
@@ -572,7 +633,7 @@ function resetStickPipeState(st) {
     st.releaseMs = 0.0; st.suppressMs = 0.0; st.suppressPeakX = 0.0; st.suppressPeakY = 0.0;
     st.bypassLatched = false; st.peakSpeedPctMs = 0.0; st.peakHoldMs = 0.0;
     st.rcLpfX = 0.0; st.rcLpfY = 0.0;
-    st.outX = 0.0; st.outY = 0.0; st.rawPct = 0.0; st.outPct = 0.0;
+    st.outX = 0.0; st.outY = 0.0; st.prevOutX = 0.0; st.prevOutY = 0.0; st.rawPct = 0.0; st.outPct = 0.0;
 }
 
 function processStickPipeline(rawX, rawY, dt, innerDzPct, outerPct, finePow, fineRangePct, bypassSpeed, snapbackMs, negRcStr, negRcMs, curveMode, customLut, st) {
@@ -779,6 +840,7 @@ const audioDllPath = app.isPackaged ?
 
 let wasapiAvailable = false;
 let Loopback_Init = null;
+let Loopback_InitProcess = null;
 let Loopback_Read = null;
 let Loopback_Stop = null;
 let DSHaptic_Start = null;
@@ -812,6 +874,7 @@ try {
     if (fs.existsSync(audioDllPath)) {
         const audioLib = koffi.load(audioDllPath);
         Loopback_Init = audioLib.func('int Loopback_Init()');
+        try { Loopback_InitProcess = audioLib.func('int Loopback_InitProcess(uint32 pid)'); } catch (e0) {}
         // 🟢 _Out_ 제거: C++로 Node Buffer의 실제 포인터를 직공
         Loopback_Read = audioLib.func('int Loopback_Read(void* outSamples, int maxSamples)');
         Loopback_Stop = audioLib.func('void Loopback_Stop()');
@@ -953,7 +1016,8 @@ ipcMain.on('switch-mode', (event, mode) => {
             broadcastDeviceName();
             if (CONFIG.HIDHIDE_ENABLE) hidHideApplyTarget();
         }
-        connectToViiper(CONFIG.OUTPUT_MODE); 
+        connectToViiper(CONFIG.OUTPUT_MODE);
+        applyForceAdaptiveTriggers(true);
         if (gyroPort && gyroPort.isOpen) sendW1000PacketToDongle();
     } 
     else if (mode === 'ARCADE') {
@@ -964,6 +1028,7 @@ ipcMain.on('switch-mode', (event, mode) => {
             if (CONFIG.HIDHIDE_ENABLE) hidHideApplyTarget();
         }
         connectToViiper(CONFIG.ARCADE_OUTPUT_MODE || 'KEYMOUSE');
+        applyForceAdaptiveTriggers(true);
     }
     else {
         // 🟢 가상패드가 활성화된 상태에서 HOME 복귀 시, USBIP/VIIPER 커널 꼬임 원천 차단을 위해 안전 재시작
@@ -1259,6 +1324,16 @@ let CONFIG = {
     RS_NEG_RC_MS: 25,
     LS_CURVE_MODE: 'STANDARD',
     RS_CURVE_MODE: 'STANDARD',
+    LS_CDAMP_ENABLE: false,
+    LS_CDAMP_PCT: 80,
+    LS_CDAMP_MS: 15,
+    RS_CDAMP_ENABLE: false,
+    RS_CDAMP_PCT: 80,
+    RS_CDAMP_MS: 15,
+    LS_8WAY_SHAPE: 'OFF',
+    LS_8WAY_DIAG: 45,
+    RS_8WAY_SHAPE: 'OFF',
+    RS_8WAY_DIAG: 45,
     LS_CUSTOM_POINTS: [{ x: 25, y: 25 }, { x: 50, y: 50 }, { x: 75, y: 75 }],
     RS_CUSTOM_POINTS: [{ x: 25, y: 25 }, { x: 50, y: 50 }, { x: 75, y: 75 }],
     RS_ANTI_UNIFIED: true,
@@ -1276,6 +1351,8 @@ let CONFIG = {
     FILTER_MODE: "AE",
     HAPTIC_ENABLE: false,
     HAPTIC_BLEND_GAME_RUMBLE: true, // 🟢 게임 진동 + 햅틱 동시 합성 여부
+    HAPTIC_NATIVE_DUCK: 60,
+    HAPTIC_CAPTURE_TARGET: "ALL",
     NS_BUTTON_SWAP: false,           // 🟢 닌텐도 AB / XY 스왑 여부
     GYRO_HALF_SCALE: false,          // 🟢 서드파티 DS4 2배 스케일 보정 (0.5x)
     TP_SWIPE_PADDLE: false,          // 🟢 터치패드 4방향 스와이프 -> Paddle 1~4 변환 (세이버 플러스 등)
@@ -1291,7 +1368,10 @@ let CONFIG = {
     HAPTIC_DURATION: 25,
     HAPTIC_DEVICE: "WASAPI",
     POLLING_RATE: 1000,
-    GYRO_SPACE: "PLAYER", // 'LOCAL' | 'PLAYER' | 'WORLD'
+    GYRO_SPACE: "PLAYER", // 'LOCAL' | 'PLAYER' | 'WORLD' | 'SOFT_HORIZON' | 'ANATOMICAL'
+    ANATOMICAL_UX: [0, 1, 0],
+    ANATOMICAL_UY: [1, 0, 0],
+    SOFT_HORIZON_MAX_DEG: 35,
     MOUSE_X_SRC: "1",
     MOUSE_Y_SRC: "0",
     INVERT_X: false,
@@ -1372,6 +1452,12 @@ let CONFIG = {
     DS_BT_HAPTIC_TH: 300,
     DS_NATIVE_RUMBLE_GAIN: 1.5,
     DS_ADAPTIVE_TRIGGER: true,
+    DS_FORCE_L2_MODE: 'OFF',
+    DS_FORCE_L2_START: 20,
+    DS_FORCE_L2_FORCE: 100,
+    DS_FORCE_R2_MODE: 'OFF',
+    DS_FORCE_R2_START: 20,
+    DS_FORCE_R2_FORCE: 100,
 
     // 🟢 버튼 클릭 순간 X/Y 비대칭 댐핑 (Button-Press Click Damping)
     BTN_YDAMP_ENABLE: true,
@@ -1699,6 +1785,102 @@ let lastRumbleSendTime = 0; // 🟢 지속 진동 끊김 방지용 리프레시 
 let nativeRumbleLow = 0;
 let nativeRumbleHigh = 0;
 let nativeRumbleUntil = 0;
+let lastWasapiRetryTime = 0;
+let currentWasapiPid = 0;
+let lastAutoPidCheck = 0;
+let lastAutoAttemptedPid = 0;
+let isWasapiSwitching = false;
+
+function getForegroundPid() {
+    if (!GetForegroundWindow || !GetWindowThreadProcessId) return 0;
+    try {
+        const hwnd = GetForegroundWindow();
+        if (!hwnd) return 0;
+        const pidOut = [0];
+        GetWindowThreadProcessId(hwnd, pidOut);
+        return pidOut[0] || 0;
+    } catch (e) { return 0; }
+}
+
+function initWasapiTarget(pid = 0) {
+    if (!wasapiAvailable || !Loopback_Init) return false;
+    if (isWasapiRunning && Loopback_Stop) {
+        try { Loopback_Stop(); } catch (e) {}
+        isWasapiRunning = false;
+    }
+    const targetPid = Number(pid) || 0;
+    const sr = (targetPid > 0 && Loopback_InitProcess) ? Loopback_InitProcess(targetPid) : Loopback_Init();
+    if (sr > 0) {
+        isWasapiRunning = true;
+        currentWasapiPid = targetPid;
+        console.log(`🔊 [WASAPI] 캡처 시작 (${targetPid > 0 ? 'PID:' + targetPid : '시스템 전체'}, ${sr}Hz)`);
+        return true;
+    }
+    if (targetPid > 0) {
+        const srFallback = Loopback_Init();
+        if (srFallback > 0) {
+            isWasapiRunning = true;
+            currentWasapiPid = 0;
+            return true;
+        }
+    }
+    return false;
+}
+
+function applyHapticCaptureTarget() {
+    const targetDevice = (CONFIG.HAPTIC_DEVICE && CONFIG.HAPTIC_DEVICE !== "") ? CONFIG.HAPTIC_DEVICE : "WASAPI";
+    if (targetDevice !== "WASAPI" || !wasapiAvailable) return;
+    if (isWasapiSwitching) {
+        setTimeout(applyHapticCaptureTarget, 100);
+        return;
+    }
+    lastAutoAttemptedPid = 0;
+    const tgt = CONFIG.HAPTIC_CAPTURE_TARGET || "ALL";
+    if (tgt === "ALL") {
+        initWasapiTarget(0);
+    } else if (tgt === "AUTO") {
+        const fg = getForegroundPid();
+        initWasapiTarget((fg > 0 && fg !== process.pid) ? fg : 0);
+    } else if (tgt.startsWith("PID:")) {
+        const p = parseInt(tgt.slice(4), 10) || 0;
+        initWasapiTarget(p);
+    }
+}
+
+function initWasapiTargetAsync(pid = 0) {
+    if (!wasapiAvailable || !Loopback_InitProcess || isWasapiSwitching) return;
+    isWasapiSwitching = true;
+    const targetPid = Number(pid) || 0;
+    Loopback_InitProcess.async(targetPid, (err, sr) => {
+        isWasapiSwitching = false;
+        if (!err && sr > 0) {
+            isWasapiRunning = true;
+            currentWasapiPid = targetPid;
+            console.log(`🔊 [WASAPI] 캡처 전환 (${targetPid > 0 ? 'PID:' + targetPid : '시스템 전체'}, ${sr}Hz)`);
+        } else if (targetPid > 0) {
+            initWasapiTarget(0);
+        }
+    });
+}
+
+ipcMain.handle('get-audio-processes', () => {
+    return new Promise((resolve) => {
+        const cmd = `[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; Get-Process | Where-Object { $_.MainWindowTitle -ne '' -and $_.Id -ne ${process.pid} } | Select-Object Id, ProcessName, MainWindowTitle | ConvertTo-Json -Compress`;
+        execFile('powershell.exe', ['-NoProfile', '-Command', cmd], { windowsHide: true, encoding: 'utf8', timeout: 3000 }, (err, stdout) => {
+            if (err || !stdout || !stdout.trim()) return resolve([]);
+            try {
+                const parsed = JSON.parse(stdout.trim());
+                const arr = Array.isArray(parsed) ? parsed : [parsed];
+                resolve(arr.map(x => ({
+                    pid: x.Id,
+                    name: x.ProcessName,
+                    title: x.MainWindowTitle
+                })));
+            } catch (e) { resolve([]); }
+        });
+    });
+});
+
 
 function updateHaptic(hapticDt = 1.0) {
     const isEngineActive = (currentAppMode === 'PAD' || currentAppMode === 'VIRTUAL' || currentAppMode === 'ARCADE');
@@ -1734,10 +1916,29 @@ function updateHaptic(hapticDt = 1.0) {
     const s2 = CONFIG.HAPTIC_S2 ?? 0.08;
     const baseDuration = CONFIG.HAPTIC_DURATION ?? 25;
 
+    // 🟢 0. [AUTO 모드] 500ms 주기로 활성 창 PID 비동기 추적 (1000Hz 루프 멈춤 0ms)
+    if (shouldProcessAudio && isWasapiRunning && !isWasapiSwitching && CONFIG.HAPTIC_CAPTURE_TARGET === 'AUTO') {
+        const nowAuto = Date.now();
+        if (nowAuto - lastAutoPidCheck >= 500) {
+            lastAutoPidCheck = nowAuto;
+            const fgPid = getForegroundPid();
+            if (fgPid > 0 && fgPid !== process.pid && fgPid !== currentWasapiPid && fgPid !== lastAutoAttemptedPid) {
+                lastAutoAttemptedPid = fgPid;
+                initWasapiTargetAsync(fgPid);
+            }
+        }
+    }
+
     // 🟢 1. [상시 큐 드레인 및 샘플 분석] WASAPI 우선, SDL 폴백
-    if (isWasapiRunning && Loopback_Read) {
+    if (isWasapiRunning && !isWasapiSwitching && Loopback_Read) {
         const samplesRead = Loopback_Read(wasapiAudioBuffer, 2048);
-        if (shouldProcessAudio && samplesRead > 0) {
+        if (samplesRead < 0) {
+            const nowRetry = Date.now();
+            if (nowRetry - lastWasapiRetryTime > 1500) {
+                lastWasapiRetryTime = nowRetry;
+                initWasapiTarget(currentWasapiPid);
+            }
+        } else if (shouldProcessAudio && samplesRead > 0) {
             for (let i = 0; i < samplesRead; i++) {
                 const currentSample = wasapiFloatView[i];
 
@@ -1783,12 +1984,15 @@ function updateHaptic(hapticDt = 1.0) {
     if (shouldProcessAudio) {
         let targetLow = 0.0;
         let targetHigh = 0.0;
+        const masterScale = multiplier / 1000.0;
 
         if (peakEnergy > lowTh) {
-            targetLow = Math.min(1.0, peakEnergy * lowGain * multiplier);
+            const normLow = (peakEnergy - lowTh) / Math.max(0.05, 1.0 - lowTh);
+            targetLow = Math.min(1.0, Math.pow(normLow, 0.8) * lowGain * masterScale);
         }
         if (peakTreble > highTh) {
-            targetHigh = Math.min(1.0, peakTreble * highGain * multiplier);
+            const normHigh = (peakTreble - highTh) / Math.max(0.05, 1.0 - highTh);
+            targetHigh = Math.min(1.0, Math.pow(normHigh, 0.8) * highGain * masterScale);
         }
 
         const lowDecay = Math.pow(0.92, hapticDt);
@@ -1872,11 +2076,18 @@ function updateHaptic(hapticDt = 1.0) {
     }
 
     let magLow = 0, magHigh = 0;
+    let effAudioLow = audioMagLow, effAudioHigh = audioMagHigh;
     if (shouldProcessAudio) {
         if (CONFIG.HAPTIC_BLEND_GAME_RUMBLE !== false) {
-            // [모드 1] 햅틱 ON + 게임 네이티브 진동 동시 합성 (Blend)
-            magLow = Math.min(65535, Math.max(audioMagLow, currentNativeLow));
-            magHigh = Math.min(65535, Math.max(audioMagHigh, currentNativeHigh));
+            // [모드 1] 햅틱 ON + 게임 네이티브 진동 동시 합성 (네이티브 발생 시 오디오 햅틱 자동 덕킹)
+            const duckPct = Math.max(0, Math.min(100, Number(CONFIG.HAPTIC_NATIVE_DUCK ?? 60)));
+            const hasNative = (currentNativeLow > 1000 || currentNativeHigh > 1000);
+            const audioDuckMult = hasNative ? (1.0 - duckPct / 100.0) : 1.0;
+
+            effAudioLow = Math.floor(audioMagLow * audioDuckMult);
+            effAudioHigh = Math.floor(audioMagHigh * audioDuckMult);
+            magLow = Math.min(65535, Math.max(effAudioLow, currentNativeLow));
+            magHigh = Math.min(65535, Math.max(effAudioHigh, currentNativeHigh));
         } else {
             // [모드 2] 햅틱 ON + 게임 네이티브 진동 제외 (Haptic Only)
             magLow = audioMagLow;
@@ -1884,6 +2095,7 @@ function updateHaptic(hapticDt = 1.0) {
         }
     } else {
         // [모드 3] 햅틱 OFF: 순수 게임 네이티브 진동 100% 바이패스
+        effAudioLow = 0; effAudioHigh = 0;
         magLow = currentNativeLow;
         magHigh = currentNativeHigh;
     }
@@ -1897,7 +2109,7 @@ function updateHaptic(hapticDt = 1.0) {
             (now - lastRumbleSendTime > 20)
         ) {
             let dynamicDuration = baseDuration;
-            if (currentNativeLow > audioMagLow || currentNativeHigh > audioMagHigh) {
+            if (currentNativeLow > effAudioLow || currentNativeHigh > effAudioHigh) {
                 // 인게임 네이티브 진동이 주도할 때는 최소 100ms 지속시간 보장
                 dynamicDuration = Math.max(baseDuration, 100);
             } else if (magLow > magHigh) {
@@ -2472,6 +2684,54 @@ function wakeDualSenseSpeaker() {
     } catch (e) {}
 }
 
+function isPhysicalDualSense() {
+    if (!controller) return false;
+    const n = (SDL_GameControllerName(controller) || "").toUpperCase();
+    return n.includes('DUALSENSE') || n.includes('EDGE') || n.includes('PS5');
+}
+
+function buildForceTriggerBuf(mode, startPct, forcePct, outBuf) {
+    outBuf.fill(0);
+    const start = Math.max(0, Math.min(255, Math.round((Number(startPct ?? 20) / 100) * 255)));
+    const force = Math.max(0, Math.min(255, Math.round((Number(forcePct ?? 100) / 100) * 255)));
+    if (mode === 'HARD_STOP') {
+        outBuf[0] = 0x01; // Continuous Resistance
+        outBuf[1] = start;
+        outBuf[2] = force;
+    } else if (mode === 'CLICKY') {
+        outBuf[0] = 0x02; // Section Resistance (짧은 턱 -> 딸깍)
+        outBuf[1] = start;
+        outBuf[2] = Math.min(255, start + 28);
+        outBuf[3] = force;
+    } else if (mode === 'VIBRATION') {
+        outBuf[0] = 0x06; // Vibration Resistance
+        outBuf[1] = start;
+        outBuf[2] = force;
+        outBuf[3] = 30;   // 30Hz 진동
+    } else {
+        outBuf[0] = 0x05; // OFF
+    }
+}
+
+function applyForceAdaptiveTriggers(forceResend = false) {
+    if (!controller || !SDL_GameControllerSendEffect || !isPhysicalDualSense()) return;
+    const mL2 = CONFIG.DS_FORCE_L2_MODE || 'OFF';
+    const mR2 = CONFIG.DS_FORCE_R2_MODE || 'OFF';
+    if (forceResend) {
+        lastSentL2Buf.fill(0xFF);
+        lastSentR2Buf.fill(0xFF);
+    }
+    if (mL2 !== 'OFF' || forceResend) {
+        buildForceTriggerBuf(mL2, CONFIG.DS_FORCE_L2_START, CONFIG.DS_FORCE_L2_FORCE, pendingL2Buf);
+        pendingL2Dirty = true;
+    }
+    if (mR2 !== 'OFF' || forceResend) {
+        buildForceTriggerBuf(mR2, CONFIG.DS_FORCE_R2_START, CONFIG.DS_FORCE_R2_FORCE, pendingR2Buf);
+        pendingR2Dirty = true;
+    }
+    flushAdaptiveTriggers();
+}
+
 function pollViiperHidOutput() {
     if ((!viiDsHandle && !viiX360Handle) || !DSHaptic_ReadHidOutput) return;
     DSHaptic_ReadHidOutput(dsHidOutBuf);
@@ -2489,18 +2749,20 @@ function pollViiperHidOutput() {
         nativeRumbleHigh = Math.min(65535, Math.floor(dsHidOutBuf[2] * 257 * rGain));
         nativeRumbleUntil = (nativeRumbleLow > 0 || nativeRumbleHigh > 0) ? (Date.now() + 1500) : 0;
     }
-    if (flags & 0x02) {
+    if ((flags & 0x02) && (CONFIG.DS_FORCE_R2_MODE || 'OFF') === 'OFF' && CONFIG.DS_ADAPTIVE_TRIGGER !== false) {
         dsHidOutBuf.copy(pendingR2Buf, 0, 3, 14);
         pendingR2Dirty = true;
     }
-    if (flags & 0x04) {
+    if ((flags & 0x04) && (CONFIG.DS_FORCE_L2_MODE || 'OFF') === 'OFF' && CONFIG.DS_ADAPTIVE_TRIGGER !== false) {
         dsHidOutBuf.copy(pendingL2Buf, 0, 14, 25);
         pendingL2Dirty = true;
     }
 }
 
 function flushAdaptiveTriggers() {
-    if (CONFIG.DS_ADAPTIVE_TRIGGER === false) {
+    const hasForce = (CONFIG.DS_FORCE_L2_MODE && CONFIG.DS_FORCE_L2_MODE !== 'OFF') ||
+                     (CONFIG.DS_FORCE_R2_MODE && CONFIG.DS_FORCE_R2_MODE !== 'OFF');
+    if (CONFIG.DS_ADAPTIVE_TRIGGER === false && !hasForce && !hasSentTriggerEffect) {
         pendingR2Dirty = false;
         pendingL2Dirty = false;
         return;
@@ -2589,6 +2851,8 @@ const XBUTTON2 = 0x0002; // MouseX2
 // 👇👇 [여기에 추가] 키보드 이벤트 API 및 가상 키(VK) 사전 👇👇
 const keybd_event = user32.func('void __stdcall keybd_event(uint8 bVk, uint8 bScan, uint32 dwFlags, size_t dwExtraInfo)');
 const KEYEVENTF_KEYUP = 0x0002;
+const GetForegroundWindow = user32.func('void* __stdcall GetForegroundWindow()');
+const GetWindowThreadProcessId = user32.func('uint32 __stdcall GetWindowThreadProcessId(void* hWnd, _Out_ uint32* lpdwProcessId)');
 // [수정] 마우스 제어 상수 전체 세트
 
 // 많이 쓰는 키 위주로 맵핑 (필요시 추가)
@@ -2777,7 +3041,7 @@ let gravInit = false;
 let gravX = 0.0, gravY = 1.0, gravZ = 0.0;
 const gyroAxisBuf = { x: 0.0, y: 0.0 };
 
-function updateGravityVector(wx, wy, wz, dtMs) {
+function updateGravityVector(wx, wy, wz, dtMs, useDynamicGating = false) {
     if (!hasAccelSensor || !controller) return false;
     const dtSec = dtMs * 0.001;
 
@@ -2801,7 +3065,13 @@ function updateGravityVector(wx, wy, wz, dtMs) {
                 gravX = nx; gravY = ny; gravZ = nz;
                 gravInit = true;
             } else {
-                const alpha = 1.0 - Math.exp(-dtMs / 150.0);
+                let alpha = 1.0 - Math.exp(-dtMs / 150.0);
+                // 🟢 Soft-Horizon 동적 게이팅: 고속 플릭 시 원심력 오염 차단 (α -> 0)
+                if (useDynamicGating) {
+                    const wMagDeg = Math.sqrt(wx * wx + wy * wy + wz * wz) * RAD_TO_DEG;
+                    const ratio = wMagDeg / 40.0;
+                    alpha *= Math.exp(-(ratio * ratio));
+                }
                 gravX += alpha * (nx - gravX);
                 gravY += alpha * (ny - gravY);
                 gravZ += alpha * (nz - gravZ);
@@ -2819,13 +3089,30 @@ function updateGravityVector(wx, wy, wz, dtMs) {
 
 function getGyroAxes(currentGyro, currentBias, dtMs) {
     const space = CONFIG.GYRO_SPACE || "LOCAL";
-    if ((space === "PLAYER" || space === "WORLD") && hasAccelSensor) {
-        const gScale = CONFIG.GYRO_HALF_SCALE ? 0.5 : 1.0;
+    const gScale = CONFIG.GYRO_HALF_SCALE ? 0.5 : 1.0;
+
+    // 🟢 Anatomical Space: 학습된 손목 직교 기저(ux, uy)에 0ms 내적 투영 (제3축 비틀림 소거)
+    if (space === "ANATOMICAL") {
+        const dz0 = (CONFIG.DEADZONES ? CONFIG.DEADZONES[0] : 0) / RAD_TO_DEG;
+        const dz1 = (CONFIG.DEADZONES ? CONFIG.DEADZONES[1] : 0) / RAD_TO_DEG;
+        const dz2 = (CONFIG.DEADZONES ? CONFIG.DEADZONES[2] : 0) / RAD_TO_DEG;
+        const wx = applyGyroDeadzone((currentGyro[0] - currentBias[0]) * gScale, dz0);
+        const wy = applyGyroDeadzone((currentGyro[1] - currentBias[1]) * gScale, dz1);
+        const wz = applyGyroDeadzone((currentGyro[2] - currentBias[2]) * gScale, dz2);
+
+        const ux = Array.isArray(CONFIG.ANATOMICAL_UX) ? CONFIG.ANATOMICAL_UX : [0, 1, 0];
+        const uy = Array.isArray(CONFIG.ANATOMICAL_UY) ? CONFIG.ANATOMICAL_UY : [1, 0, 0];
+        gyroAxisBuf.x = (wx * ux[0]) + (wy * ux[1]) + (wz * ux[2]);
+        gyroAxisBuf.y = (wx * uy[0]) + (wy * uy[1]) + (wz * uy[2]);
+        return gyroAxisBuf;
+    }
+
+    if ((space === "PLAYER" || space === "WORLD" || space === "SOFT_HORIZON") && hasAccelSensor) {
         const rawWx = (currentGyro[0] - currentBias[0]) * gScale;
         const rawWy = (currentGyro[1] - currentBias[1]) * gScale;
         const rawWz = (currentGyro[2] - currentBias[2]) * gScale;
 
-        if (updateGravityVector(rawWx, rawWy, rawWz, dtMs)) {
+        if (updateGravityVector(rawWx, rawWy, rawWz, dtMs, space === "SOFT_HORIZON")) {
             const dz0 = (CONFIG.DEADZONES ? CONFIG.DEADZONES[0] : 0) / RAD_TO_DEG;
             const dz1 = (CONFIG.DEADZONES ? CONFIG.DEADZONES[1] : 0) / RAD_TO_DEG;
             const dz2 = (CONFIG.DEADZONES ? CONFIG.DEADZONES[2] : 0) / RAD_TO_DEG;
@@ -2836,7 +3123,21 @@ function getGyroAxes(currentGyro, currentBias, dtMs) {
             // 수평(X): 중력 단위 벡터 투영 (Yaw/Roll 자동 블렌딩, 각속도 크기 100% 보존)
             gyroAxisBuf.x = (wx * gravX) + (wy * gravY) + (wz * gravZ);
 
-            if (space === "WORLD") {
+            if (space === "SOFT_HORIZON") {
+                // 🟢 Soft-Horizon: 평소 각도는 중력 직교 벡터 100%(V자 누설 0%), 극단적 기울기에서만 Player로 부드럽게 전환
+                const rx = 1.0 - gravX * gravX;
+                const ry = -gravX * gravY;
+                const rz = -gravX * gravZ;
+                const rLen = Math.sqrt(rx * rx + ry * ry + rz * rz);
+                const worldY = (rLen > 0.1) ? (((wx * rx) + (wy * ry) + (wz * rz)) / rLen) : wx;
+
+                // rLen: 1.0(수평) ~ 0.6(약 53°) 구간은 100% World, 0.6 -> 0.15 구간에서 Player(wx)로 스무스 블렌딩
+                let t = (rLen - 0.15) / 0.45;
+                if (t < 0.0) t = 0.0;
+                else if (t > 1.0) t = 1.0;
+                const blend = t * t * (3.0 - 2.0 * t);
+                gyroAxisBuf.y = (worldY * blend) + (wx * (1.0 - blend));
+            } else if (space === "WORLD") {
                 // 수직(Y): 중력에 수직인 지면 수평 우측 벡터로 투영
                 const rx = 1.0 - gravX * gravX;
                 const ry = -gravX * gravY;
@@ -2866,6 +3167,25 @@ let btnYDampPrevMask = 0;
 let btnYDampRemainMs = 0;
 let btnYDampTotalMs = 15;
 let btnYDampInitialized = false;
+let lsCdampRemainMs = 0, lsCdampTotalMs = 15;
+let rsCdampRemainMs = 0, rsCdampTotalMs = 15;
+
+// 🟢 [v4.0.2] 실시간 센서 폴링 모니터 (팝업 닫혀 있을 때 부하 0%)
+let isPollMonitorOpen = false;
+const pollStickStats = { lastX: 0, lastY: 0, lastRx: 0, lastRy: 0, lastT: 0, sumDt: 0, cnt: 0, minDt: 999, maxDt: 0 };
+const pollGyroStats  = { last0: 0, last1: 0, last2: 0, lastT: 0, sumDt: 0, cnt: 0, minDt: 999, maxDt: 0 };
+let lastPollSendTime = 0;
+
+function resetPollStats() {
+    pollStickStats.lastT = 0; pollStickStats.sumDt = 0; pollStickStats.cnt = 0; pollStickStats.minDt = 999; pollStickStats.maxDt = 0;
+    pollGyroStats.lastT = 0;  pollGyroStats.sumDt = 0;  pollGyroStats.cnt = 0;  pollGyroStats.minDt = 999;  pollGyroStats.maxDt = 0;
+}
+
+ipcMain.on('poll-monitor-state', (e, open) => {
+    isPollMonitorOpen = !!open;
+    resetPollStats();
+    lastPollSendTime = 0;
+});
 
 // 🟢 Smart Jitter Adapt (듀얼 윈도우 방향 효율비 ER 상태 - Zero-GC)
 let erFastVx = 0, erFastVy = 0, erFastMag = 0;
@@ -2934,7 +3254,7 @@ const PAD_PROFILE_CONFIG_KEYS = [
     'NATIVE_GYRO_SENS', 'NATIVE_GYRO_Y_SCALE', 'NATIVE_GYRO_DEADZONE', 'NATIVE_GYRO_ANTI_DEADZONE',
     'NATIVE_1TO1_LOCK', 'DSU_UDP_ENABLE',
     'MODE', 'BUTTON_TYPE', 'BUTTON_ID', 'TRIGGER_THRESHOLD',
-    'GYRO_SPACE', 'MOUSE_X_SRC', 'MOUSE_Y_SRC', 'INVERT_X', 'INVERT_Y',
+    'GYRO_SPACE', 'ANATOMICAL_UX', 'ANATOMICAL_UY', 'SOFT_HORIZON_MAX_DEG', 'MOUSE_X_SRC', 'MOUSE_Y_SRC', 'INVERT_X', 'INVERT_Y',
     'STICK_DISABLES_GYRO', 'STICK_OFF_THRESHOLD', 'USE_STICK_MOUSE', 'STICK_SENS',
     'LS_DEADZONE', 'RS_DEADZONE', 'LS_OUTER_DEADZONE', 'RS_OUTER_DEADZONE',
     'LS_ANTI_DEADZONE', 'RS_ANTI_DEADZONE',
@@ -2942,6 +3262,8 @@ const PAD_PROFILE_CONFIG_KEYS = [
     'LS_BYPASS_SPEED', 'RS_BYPASS_SPEED', 'LS_SNAPBACK_MS', 'RS_SNAPBACK_MS',
     'LS_NEG_RC', 'LS_NEG_RC_MS', 'RS_NEG_RC', 'RS_NEG_RC_MS',
     'LS_CURVE_MODE', 'RS_CURVE_MODE', 'LS_CUSTOM_POINTS', 'RS_CUSTOM_POINTS',
+    'LS_CDAMP_ENABLE', 'LS_CDAMP_PCT', 'LS_CDAMP_MS', 'RS_CDAMP_ENABLE', 'RS_CDAMP_PCT', 'RS_CDAMP_MS',
+    'LS_8WAY_SHAPE', 'LS_8WAY_DIAG', 'RS_8WAY_SHAPE', 'RS_8WAY_DIAG',
     'DPI', 'DS4_SENSITIVITY', 'FILTER_MODE', 'DEADZONES',
     'M_USE_EASY_FINE', 'M_FINE_TYPE', 'M_FINE_POWER', 'M_FINE_OFFSET', 'M_SMOOTH_RANGE',
     'M_TREMOR_SUPPRESSION', 'LUT_SIZE',
@@ -2952,6 +3274,8 @@ const PAD_PROFILE_CONFIG_KEYS = [
     'DS4_RESPONSE_GAMMA', 'DS4_NEG_RC', 'DS4_NEG_RC_MS', 'DS4_LUT_SIZE',
     'BTN_YDAMP_ENABLE', 'BTN_YDAMP_PCT', 'BTN_XDAMP_PCT', 'BTN_YDAMP_MS',
     'BTN_YDAMP_FACE', 'BTN_YDAMP_BUMPER', 'BTN_YDAMP_TRIGGER', 'BTN_YDAMP_DPAD', 'BTN_YDAMP_EXTRA', 'BTN_YDAMP_RELEASE',
+    'DS_FORCE_L2_MODE', 'DS_FORCE_L2_START', 'DS_FORCE_L2_FORCE',
+    'DS_FORCE_R2_MODE', 'DS_FORCE_R2_START', 'DS_FORCE_R2_FORCE',
     'PAD_HOLD_MS'
 ];
 
@@ -2964,8 +3288,8 @@ function makeEmptyPadKeymap() {
         enabled: false,
         buttons: [],
         sticks: {
-            ls: { outVal: 85, outKey: '', inVal: 35, inKey: '', dzVal: 10, up: '', down: '', left: '', right: '' },
-            rs: { outVal: 85, outKey: '', inVal: 35, inKey: '', dzVal: 10, up: '', down: '', left: '', right: '' }
+            ls: { outVal: 85, outKey: '', inVal: 35, inKey: '', dzVal: 10, up: '', down: '', left: '', right: '', ul: '', ur: '', dl: '', dr: '' },
+            rs: { outVal: 85, outKey: '', inVal: 35, inKey: '', dzVal: 10, up: '', down: '', left: '', right: '', ul: '', ur: '', dl: '', dr: '' }
         },
         triggers: {
             l2: { threshold: 50, s1Key: '', s2Key: '' },
@@ -3352,6 +3676,7 @@ ipcMain.handle('switch-pad-profile', (e, { nextId, currentKeymap }) => {
     accX = 0; accY = 0;
     resetNative3dState();
     dsePrevSignX = 0; dsePrevSignY = 0;
+    applyForceAdaptiveTriggers(true);
     syncDsuServerState();
     saveSettings();
 
@@ -3377,6 +3702,7 @@ ipcMain.handle('export-defaults', (e, currentKeymap) => {
 
         cleanConfig.TARGET_CONTROLLER = 'auto';
         cleanConfig.HAPTIC_DEVICE = 'WASAPI';
+        cleanConfig.HAPTIC_CAPTURE_TARGET = 'ALL';
         cleanConfig.HIDHIDE_ENABLE = false;
         cleanConfig.HIDHIDE_MODE = 'INSTANT';
         cleanConfig._HIDHIDE_OWNED = [];
@@ -3456,6 +3782,11 @@ ipcMain.on('update-config', (e, data) => {
         lastSentLow = -1; lastSentHigh = -1;
     }
 
+    if (data.hasOwnProperty('HAPTIC_CAPTURE_TARGET')) {
+        stage1 = 0; stage2 = 0; envLow = 0.0; envHigh = 0.0;
+        applyHapticCaptureTarget();
+    }
+
     if (data.hasOwnProperty('HAPTIC_ENABLE')) {
         if (!CONFIG.HAPTIC_ENABLE && controller) SDL_GameControllerRumble(controller, 0, 0, 0);
         // 🟢 WASAPI 작동 중에는 startEngine(5초 캘리브레이션)이 중복 호출되지 않도록 차단
@@ -3484,6 +3815,13 @@ ipcMain.on('update-config', (e, data) => {
     }
     if (data.hasOwnProperty('DS_ADAPTIVE_TRIGGER') && CONFIG.DS_ADAPTIVE_TRIGGER === false) {
         resetAdaptiveTriggers();
+        applyForceAdaptiveTriggers(true);
+    }
+    if (
+        data.hasOwnProperty('DS_FORCE_L2_MODE') || data.hasOwnProperty('DS_FORCE_L2_START') || data.hasOwnProperty('DS_FORCE_L2_FORCE') ||
+        data.hasOwnProperty('DS_FORCE_R2_MODE') || data.hasOwnProperty('DS_FORCE_R2_START') || data.hasOwnProperty('DS_FORCE_R2_FORCE')
+    ) {
+        applyForceAdaptiveTriggers(true);
     }
     if (data.hasOwnProperty('HIDHIDE_ENABLE') || data.hasOwnProperty('HIDHIDE_MODE')) {
         if (CONFIG.HIDHIDE_ENABLE) {
@@ -4053,6 +4391,86 @@ let gyroCalibReversals = 0;
 let gyroCalibPrevStartBtn = false;
 let gyroCalibPrevCancelBtn = false;
 
+// 🟢 [Anatomical Space] 2초 손목 주축 학습 (Power Iteration + Gram-Schmidt 직교화)
+let anatCalibPhase = 'IDLE'; // 'IDLE' | 'HORIZ' | 'VERT'
+let anatSamplesX = [];
+let anatSamplesY = [];
+let anatTimer1 = null;
+let anatTimer2 = null;
+
+function extractPrincipalAxis(pts, initVec, signIdx) {
+    let c00 = 0, c01 = 0, c02 = 0, c11 = 0, c12 = 0, c22 = 0;
+    for (let i = 0; i < pts.length; i++) {
+        const x = pts[i][0], y = pts[i][1], z = pts[i][2];
+        c00 += x * x; c01 += x * y; c02 += x * z;
+        c11 += y * y; c12 += y * z; c22 += z * z;
+    }
+    let vx = initVec[0], vy = initVec[1], vz = initVec[2];
+    for (let it = 0; it < 15; it++) {
+        const nx = c00 * vx + c01 * vy + c02 * vz;
+        const ny = c01 * vx + c11 * vy + c12 * vz;
+        const nz = c02 * vx + c12 * vy + c22 * vz;
+        const len = Math.sqrt(nx * nx + ny * ny + nz * nz);
+        if (len < 1e-8) return initVec.slice();
+        vx = nx / len; vy = ny / len; vz = nz / len;
+    }
+    const v = [vx, vy, vz];
+    if (v[signIdx] < 0) { v[0] = -v[0]; v[1] = -v[1]; v[2] = -v[2]; }
+    return v;
+}
+
+ipcMain.on('start-anatomical-calib', () => {
+    if (!controller || SDL_GameControllerGetAttached(controller) === 0) {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+            mainWindow.webContents.send('anatomical-calib-status', { phase: 'ERROR', msg: '컨트롤러가 연결되어 있지 않습니다.' });
+        }
+        return;
+    }
+    if (anatTimer1) clearTimeout(anatTimer1);
+    if (anatTimer2) clearTimeout(anatTimer2);
+
+    anatSamplesX = [];
+    anatSamplesY = [];
+    anatCalibPhase = 'HORIZ';
+    if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('anatomical-calib-status', { phase: 'HORIZ', msg: '1/2단계 (5초): 평소 그립으로 좌우(수평)로 자연스럽게 흔들어 주세요...' });
+    }
+
+    anatTimer1 = setTimeout(() => {
+        anatCalibPhase = 'VERT';
+        if (mainWindow && !mainWindow.isDestroyed()) {
+            mainWindow.webContents.send('anatomical-calib-status', { phase: 'VERT', msg: '2/2단계 (5초): 이번엔 상하(수직)로 자연스럽게 움직여 주세요...' });
+        }
+
+        anatTimer2 = setTimeout(() => {
+            anatCalibPhase = 'IDLE';
+            const ux = extractPrincipalAxis(anatSamplesX, [0, 1, 0], 1);
+            const rawUy = extractPrincipalAxis(anatSamplesY, [1, 0, 0], 0);
+
+            // Gram-Schmidt 직교화 (uy에서 ux 성분 제거)
+            const dot = rawUy[0] * ux[0] + rawUy[1] * ux[1] + rawUy[2] * ux[2];
+            let uyx = rawUy[0] - dot * ux[0];
+            let uyy = rawUy[1] - dot * ux[1];
+            let uyz = rawUy[2] - dot * ux[2];
+            const uLen = Math.sqrt(uyx * uyx + uyy * uyy + uyz * uyz);
+            const uy = (uLen > 0.1) ? [uyx / uLen, uyy / uLen, uyz / uLen] : [1, 0, 0];
+
+            CONFIG.ANATOMICAL_UX = ux.map(v => Math.round(v * 10000) / 10000);
+            CONFIG.ANATOMICAL_UY = uy.map(v => Math.round(v * 10000) / 10000);
+            syncWorkingToActivePadProfile();
+            saveSettings();
+
+            if (mainWindow && !mainWindow.isDestroyed()) {
+                mainWindow.webContents.send('anatomical-calib-status', {
+                    phase: 'DONE',
+                    ux: CONFIG.ANATOMICAL_UX,
+                    uy: CONFIG.ANATOMICAL_UY
+                });
+            }
+        }, 5000);
+    }, 5000);
+});
+
 ipcMain.on('gyro-micro-calib-state', (e, active) => {
     isGyroMicroCalib = !!active;
     if (isGyroMicroCalib) releaseAllMappedKeys();
@@ -4302,22 +4720,81 @@ function isPadBtnActive(padIdx, l2Axis, r2Axis) {
     return false;
 }
 
-function applyStickMapping(x, y, config, outStates) {
+function applyStickMapping(x, y, config, outStates, isLeft = false) {
     if (!config) return;
-    const magSq = x * x + y * y;
-    const dz = 32767 * (config.dzVal / 100);
-    if (magSq > dz * dz) {
-        const mag = Math.sqrt(magSq);
-        const inZ = 32767 * (config.inVal / 100);
-        const outZ = 32767 * (config.outVal / 100);
+    const nx = Math.max(-1.0, Math.min(1.0, x / 32767.0));
+    const ny = Math.max(-1.0, Math.min(1.0, y / 32767.0));
+    const mag = Math.sqrt(nx * nx + ny * ny);
+    const dzNorm = Math.max(0.0, Math.min(0.95, (Number(config.dzVal) || 10) / 100.0));
+
+    const gateShape = isLeft ? (CONFIG.LS_8WAY_SHAPE || 'OFF') : (CONFIG.RS_8WAY_SHAPE || 'OFF');
+    if (gateShape !== 'OFF') {
+        const ax = Math.abs(nx), ay = Math.abs(ny);
+        let d = mag;
+        if (gateShape === 'SQUARE') d = Math.max(ax, ay);
+        else if (gateShape === 'OCTAGON') d = Math.max(ax, ay, (ax + ay) * 0.70710678);
+
+        if (gateShape === 'CROSS') {
+            if (ax >= dzNorm) {
+                if (nx > 0 && config.right) outStates[config.right] = true;
+                else if (nx < 0 && config.left) outStates[config.left] = true;
+            }
+            if (ay >= dzNorm) {
+                if (ny > 0 && config.down) outStates[config.down] = true;
+                else if (ny < 0 && config.up) outStates[config.up] = true;
+            }
+        } else if (d >= dzNorm) {
+            const diagDeg = Math.max(15, Math.min(65, Number(isLeft ? CONFIG.LS_8WAY_DIAG : CONFIG.RS_8WAY_DIAG) || 45));
+            const cardHalf = (90.0 - diagDeg) * 0.5;
+            const deg = Math.atan2(ny, nx) * RAD_TO_DEG;
+            const absDeg = Math.abs(deg);
+            let dirX = 0, dirY = 0;
+            if (absDeg <= cardHalf) { dirX = 1; dirY = 0; }
+            else if (absDeg >= 180.0 - cardHalf) { dirX = -1; dirY = 0; }
+            else if (Math.abs(deg - 90.0) <= cardHalf) { dirX = 0; dirY = 1; }
+            else if (Math.abs(deg + 90.0) <= cardHalf) { dirX = 0; dirY = -1; }
+            else if (deg > 0) { dirX = (deg < 90.0) ? 1 : -1; dirY = 1; }
+            else { dirX = (deg > -90.0) ? 1 : -1; dirY = -1; }
+
+            if (dirX !== 0 && dirY !== 0) {
+                const diagKey = (dirY === -1)
+                    ? (dirX === -1 ? config.ul : config.ur)
+                    : (dirX === -1 ? config.dl : config.dr);
+                if (diagKey) {
+                    outStates[diagKey] = true;
+                } else {
+                    if (dirY === -1 && config.up) outStates[config.up] = true;
+                    if (dirY === 1 && config.down) outStates[config.down] = true;
+                    if (dirX === -1 && config.left) outStates[config.left] = true;
+                    if (dirX === 1 && config.right) outStates[config.right] = true;
+                }
+            } else {
+                if (dirY === -1 && config.up) outStates[config.up] = true;
+                if (dirY === 1 && config.down) outStates[config.down] = true;
+                if (dirX === -1 && config.left) outStates[config.left] = true;
+                if (dirX === 1 && config.right) outStates[config.right] = true;
+            }
+        }
+        if (mag > dzNorm) {
+            const inZ = (Number(config.inVal) || 35) / 100.0;
+            const outZ = (Number(config.outVal) || 85) / 100.0;
+            if (mag < inZ && config.inKey) outStates[config.inKey] = true;
+            if (mag >= outZ && config.outKey) outStates[config.outKey] = true;
+        }
+        return;
+    }
+
+    if (mag > dzNorm) {
+        const inZ = (Number(config.inVal) || 35) / 100.0;
+        const outZ = (Number(config.outVal) || 85) / 100.0;
         if (mag < inZ && config.inKey) outStates[config.inKey] = true;
         if (mag >= outZ && config.outKey) outStates[config.outKey] = true;
 
-        const dirTh = 32767 * 0.3;
-        if (y < -dirTh && config.up) outStates[config.up] = true;
-        if (y > dirTh && config.down) outStates[config.down] = true;
-        if (x < -dirTh && config.left) outStates[config.left] = true;
-        if (x > dirTh && config.right) outStates[config.right] = true;
+        const dirTh = 0.3;
+        if (ny < -dirTh && config.up) outStates[config.up] = true;
+        if (ny > dirTh && config.down) outStates[config.down] = true;
+        if (nx < -dirTh && config.left) outStates[config.left] = true;
+        if (nx > dirTh && config.right) outStates[config.right] = true;
     }
 }
 function applyArcadeStickMapping(st, config, outStates) {
@@ -4526,12 +5003,12 @@ function startEngine() {
     broadcastDeviceName();
 
     // 4. 컨트롤러가 있다면 나머지 설정 진행
-    // 4. 컨트롤러가 있다면 나머지 설정 진행
     if (controller) {
         SDL_GameControllerSetSensorEnabled(controller, 2, 1);
         hasAccelSensor = (SDL_GameControllerSetSensorEnabled(controller, 1, 1) === 0);
         gravInit = false;
         wakeDualSenseSpeaker();
+        applyForceAdaptiveTriggers(true);
 
         // 🟢 [핵심 픽스] 컨트롤러가 성공적으로 연결/재연결되면, 연결 상태 플래그를 다시 true로 빵빵하게 충전합니다!
         wasConnected = true;
@@ -4550,17 +5027,9 @@ function startEngine() {
         const targetDevice = (CONFIG.HAPTIC_DEVICE && CONFIG.HAPTIC_DEVICE !== "") ? CONFIG.HAPTIC_DEVICE : "WASAPI";
 
         if (targetDevice === "WASAPI" && wasapiAvailable) {
-            if (isWasapiRunning && Loopback_Stop) {
-                try { Loopback_Stop(); } catch (e) {}
-                isWasapiRunning = false;
-            }
-            const sr = Loopback_Init();
-            if (sr > 0) {
-                isWasapiRunning = true;
-                console.log(`🔊 [WASAPI Loopback] 시작됨 (기본 재생장치 샘플레이트: ${sr}Hz)`);
-            } else {
-                console.error("❌ [WASAPI Loopback] 초기화 실패 (코드:", sr, ") -> SDL 폴백");
-                isWasapiRunning = false;
+            applyHapticCaptureTarget();
+            if (!isWasapiRunning) {
+                console.error("❌ [WASAPI Loopback] 초기화 실패 -> SDL 폴백");
             }
         }
 
@@ -4653,6 +5122,8 @@ function restartEngineLoop() {
             btnYDampPrevMask = 0;
             btnYDampRemainMs = 0;
             btnYDampInitialized = false;
+            lsCdampRemainMs = 0;
+            rsCdampRemainMs = 0;
             resetNative3dState();
             dsePrevSignX = 0;
             dsePrevSignY = 0;
@@ -4775,6 +5246,55 @@ function restartEngineLoop() {
         const rsY = SDL_GameControllerGetAxis(controller, 3);
         const l2Axis = SDL_GameControllerGetAxis(controller, 4);
         const r2Axis = SDL_GameControllerGetAxis(controller, 5);
+
+        // 🟢 [v4.0.2] 실시간 센서 폴링 모니터 (열려 있을 때만 연산)
+        if (isPollMonitorOpen) {
+            if (lsX !== pollStickStats.lastX || lsY !== pollStickStats.lastY || rsX !== pollStickStats.lastRx || rsY !== pollStickStats.lastRy) {
+                pollStickStats.lastX = lsX; pollStickStats.lastY = lsY; pollStickStats.lastRx = rsX; pollStickStats.lastRy = rsY;
+                if (pollStickStats.lastT > 0) {
+                    const pdt = tickNow - pollStickStats.lastT;
+                    if (pdt >= 0.2 && pdt <= 100.0) {
+                        pollStickStats.sumDt += pdt; pollStickStats.cnt++;
+                        if (pdt < pollStickStats.minDt) pollStickStats.minDt = pdt;
+                        if (pdt > pollStickStats.maxDt) pollStickStats.maxDt = pdt;
+                    }
+                }
+                pollStickStats.lastT = tickNow;
+            }
+            if (SDL_GameControllerGetSensorData(controller, 2, gyroValues, 3) === 0) {
+                if (gyroValues[0] !== pollGyroStats.last0 || gyroValues[1] !== pollGyroStats.last1 || gyroValues[2] !== pollGyroStats.last2) {
+                    pollGyroStats.last0 = gyroValues[0]; pollGyroStats.last1 = gyroValues[1]; pollGyroStats.last2 = gyroValues[2];
+                    if (pollGyroStats.lastT > 0) {
+                        const gdt = tickNow - pollGyroStats.lastT;
+                        if (gdt >= 0.2 && gdt <= 100.0) {
+                            pollGyroStats.sumDt += gdt; pollGyroStats.cnt++;
+                            if (gdt < pollGyroStats.minDt) pollGyroStats.minDt = gdt;
+                            if (gdt > pollGyroStats.maxDt) pollGyroStats.maxDt = gdt;
+                        }
+                    }
+                    pollGyroStats.lastT = tickNow;
+                }
+            }
+            if (tickNow - lastPollSendTime >= 250) {
+                const sAvg = pollStickStats.cnt > 0 ? (pollStickStats.sumDt / pollStickStats.cnt) : 0;
+                const gAvg = pollGyroStats.cnt > 0 ? (pollGyroStats.sumDt / pollGyroStats.cnt) : 0;
+                if (mainWindow && !mainWindow.isDestroyed()) {
+                    mainWindow.webContents.send('poll-monitor-data', {
+                        stickHz: sAvg > 0 ? Math.round(1000.0 / sAvg) : 0,
+                        stickAvg: sAvg,
+                        stickMin: pollStickStats.cnt > 0 ? pollStickStats.minDt : 0,
+                        stickMax: pollStickStats.cnt > 0 ? pollStickStats.maxDt : 0,
+                        gyroHz: gAvg > 0 ? Math.round(1000.0 / gAvg) : 0,
+                        gyroAvg: gAvg,
+                        gyroMin: pollGyroStats.cnt > 0 ? pollGyroStats.minDt : 0,
+                        gyroMax: pollGyroStats.cnt > 0 ? pollGyroStats.maxDt : 0
+                    });
+                }
+                pollStickStats.sumDt = 0; pollStickStats.cnt = 0; pollStickStats.minDt = 999; pollStickStats.maxDt = 0;
+                pollGyroStats.sumDt = 0;  pollGyroStats.cnt = 0;  pollGyroStats.minDt = 999;  pollGyroStats.maxDt = 0;
+                lastPollSendTime = tickNow;
+            }
+        }
 
         // 🟢 독립 스틱 파이프라인 1회 연산 (가상 패드 · KBM 마우스 스틱 · 대시보드 라이브 그래프 공용)
         const sX = rsX - rightStickBias.x;
@@ -4961,7 +5481,7 @@ function restartEngineLoop() {
                 if (isArcadeMode) {
                     applyArcadeStickMapping(arcadeStickState, liveMapping.sticks.ls, scratchKeyStates);
                 } else {
-                    applyStickMapping(lsX, lsY, liveMapping.sticks.ls, scratchKeyStates);
+                    applyStickMapping(lsX, lsY, liveMapping.sticks.ls, scratchKeyStates, true);
                 }
                 applyStickMapping(rsX, rsY, liveMapping.sticks.rs, scratchKeyStates);
             }
@@ -5181,8 +5701,22 @@ function restartEngineLoop() {
         const isMapActive = !!(liveMapping && !liveMapping.isDisabled && !isGyroMicroCalib);
         const lsCfg = isMapActive ? liveMapping.sticks?.ls : null;
         const rsCfg = isMapActive ? liveMapping.sticks?.rs : null;
-        const suppressLsAnalog = !!(lsCfg && (lsCfg.up || lsCfg.down || lsCfg.left || lsCfg.right));
-        const suppressRsAnalog = !!(rsCfg && (rsCfg.up || rsCfg.down || rsCfg.left || rsCfg.right));
+        const suppressLsAnalog = !!(lsCfg && (lsCfg.up || lsCfg.down || lsCfg.left || lsCfg.right || lsCfg.ul || lsCfg.ur || lsCfg.dl || lsCfg.dr));
+        const suppressRsAnalog = !!(rsCfg && (rsCfg.up || rsCfg.down || rsCfg.left || rsCfg.right || rsCfg.ul || rsCfg.ur || rsCfg.dl || rsCfg.dr));
+
+        // 🟢 [Anatomical Space 학습 중] 3D 원시 자이로만 수집하고 마우스 출력 차단
+        if (anatCalibPhase !== 'IDLE') {
+            SDL_GameControllerGetSensorData(controller, 2, gyroValues, 3);
+            const wx = gyroValues[0] - bias[0];
+            const wy = gyroValues[1] - bias[1];
+            const wz = gyroValues[2] - bias[2];
+            if ((wx * wx + wy * wy + wz * wz) > 0.0025) {
+                if (anatCalibPhase === 'HORIZ') anatSamplesX.push([wx, wy, wz]);
+                else if (anatCalibPhase === 'VERT') anatSamplesY.push([wx, wy, wz]);
+            }
+            accX = 0; accY = 0;
+            return;
+        }
 
         // 🟢 [자이로 미세조정 캘리브레이션] IMU 원시값만 직접 측정하고 OS 마우스/가상패드 출력은 완전 차단
         if (isGyroMicroCalib) {
@@ -5325,10 +5859,11 @@ function restartEngineLoop() {
             return;
         }
 
-        // 🟢 [버튼 클릭 순간 X/Y 비대칭 댐핑] 0->1 상승 엣지 1회 발동 (홀드 중 재발동 없음)
+        // 🟢 [버튼 클릭 순간 X/Y 비대칭 댐핑 + 스틱 델타 댐핑] 0->1 상승 엣지 1회 발동 (홀드 중 재발동 없음)
         let yDampMult = 1.0;
         let xDampMult = 1.0;
-        if (CONFIG.BTN_YDAMP_ENABLE) {
+        const anyClickDampOn = !!(CONFIG.BTN_YDAMP_ENABLE || CONFIG.LS_CDAMP_ENABLE || CONFIG.RS_CDAMP_ENABLE);
+        if (anyClickDampOn) {
             let curMask = 0;
             if (CONFIG.BTN_YDAMP_FACE !== false) {
                 if (SDL_GameControllerGetButton(controller, 0)) curMask |= (1 << 0);
@@ -5373,19 +5908,41 @@ function restartEngineLoop() {
                 const risingEdges = curMask & ~btnYDampPrevMask;
                 const fallingEdges = CONFIG.BTN_YDAMP_RELEASE ? (~curMask & btnYDampPrevMask) : 0;
                 if (risingEdges !== 0) {
-                    btnYDampTotalMs = Math.max(5, Math.min(200, Number(CONFIG.BTN_YDAMP_MS) || 15));
-                    btnYDampRemainMs = btnYDampTotalMs;
+                    if (CONFIG.BTN_YDAMP_ENABLE) {
+                        btnYDampTotalMs = Math.max(5, Math.min(200, Number(CONFIG.BTN_YDAMP_MS) || 15));
+                        btnYDampRemainMs = btnYDampTotalMs;
+                    }
+                    if (CONFIG.LS_CDAMP_ENABLE) {
+                        lsCdampTotalMs = Math.max(5, Math.min(200, Number(CONFIG.LS_CDAMP_MS) || 15));
+                        lsCdampRemainMs = lsCdampTotalMs;
+                    }
+                    if (CONFIG.RS_CDAMP_ENABLE) {
+                        rsCdampTotalMs = Math.max(5, Math.min(200, Number(CONFIG.RS_CDAMP_MS) || 15));
+                        rsCdampRemainMs = rsCdampTotalMs;
+                    }
                 } else if (fallingEdges !== 0) {
-                    const baseMs = Math.max(5, Math.min(200, Number(CONFIG.BTN_YDAMP_MS) || 15));
-                    btnYDampTotalMs = Math.max(5, Math.round(baseMs * 0.6));
-                    btnYDampRemainMs = Math.max(btnYDampRemainMs, btnYDampTotalMs);
+                    if (CONFIG.BTN_YDAMP_ENABLE) {
+                        const baseMs = Math.max(5, Math.min(200, Number(CONFIG.BTN_YDAMP_MS) || 15));
+                        btnYDampTotalMs = Math.max(5, Math.round(baseMs * 0.6));
+                        btnYDampRemainMs = Math.max(btnYDampRemainMs, btnYDampTotalMs);
+                    }
+                    if (CONFIG.LS_CDAMP_ENABLE) {
+                        const baseMs = Math.max(5, Math.min(200, Number(CONFIG.LS_CDAMP_MS) || 15));
+                        lsCdampTotalMs = Math.max(5, Math.round(baseMs * 0.6));
+                        lsCdampRemainMs = Math.max(lsCdampRemainMs, lsCdampTotalMs);
+                    }
+                    if (CONFIG.RS_CDAMP_ENABLE) {
+                        const baseMs = Math.max(5, Math.min(200, Number(CONFIG.RS_CDAMP_MS) || 15));
+                        rsCdampTotalMs = Math.max(5, Math.round(baseMs * 0.6));
+                        rsCdampRemainMs = Math.max(rsCdampRemainMs, rsCdampTotalMs);
+                    }
                 }
             } else {
                 btnYDampInitialized = true;
             }
             btnYDampPrevMask = curMask;
 
-            if (btnYDampRemainMs > 0) {
+            if (CONFIG.BTN_YDAMP_ENABLE && btnYDampRemainMs > 0) {
                 const cutRatioY = Math.max(0.0, Math.min(1.0, (Number(CONFIG.BTN_YDAMP_PCT) || 0) / 100.0));
                 const cutRatioX = Math.max(0.0, Math.min(1.0, (Number(CONFIG.BTN_XDAMP_PCT) || 0) / 100.0));
                 const rampMs = Math.min(15.0, btnYDampTotalMs * 0.25);
@@ -5398,12 +5955,42 @@ function restartEngineLoop() {
                     xDampMult = (1.0 - cutRatioX) + (cutRatioX * recovery);
                 }
                 btnYDampRemainMs = Math.max(0, btnYDampRemainMs - dt);
+            } else if (!CONFIG.BTN_YDAMP_ENABLE) {
+                btnYDampRemainMs = 0;
             }
-        } else if (btnYDampInitialized || btnYDampRemainMs > 0) {
+
+            // 🟢 [v4.0.2] LS / RS 스틱 클릭 델타 댐핑 (직전 위치 유지 + 갑작스러운 변화량만 감쇠)
+            if (CONFIG.LS_CDAMP_ENABLE && lsCdampRemainMs > 0) {
+                const cut = Math.max(0.0, Math.min(1.0, (Number(CONFIG.LS_CDAMP_PCT) || 0) / 100.0));
+                const rampMs = Math.min(15.0, lsCdampTotalMs * 0.25);
+                const mult = (lsCdampRemainMs > rampMs) ? (1.0 - cut) : ((1.0 - cut) + cut * (1.0 - lsCdampRemainMs / rampMs));
+                lsPipeState.outX = lsPipeState.prevOutX + (lsPipeState.outX - lsPipeState.prevOutX) * mult;
+                lsPipeState.outY = lsPipeState.prevOutY + (lsPipeState.outY - lsPipeState.prevOutY) * mult;
+                lsCdampRemainMs = Math.max(0, lsCdampRemainMs - dt);
+            } else if (!CONFIG.LS_CDAMP_ENABLE) {
+                lsCdampRemainMs = 0;
+            }
+            if (CONFIG.RS_CDAMP_ENABLE && rsCdampRemainMs > 0) {
+                const cut = Math.max(0.0, Math.min(1.0, (Number(CONFIG.RS_CDAMP_PCT) || 0) / 100.0));
+                const rampMs = Math.min(15.0, rsCdampTotalMs * 0.25);
+                const mult = (rsCdampRemainMs > rampMs) ? (1.0 - cut) : ((1.0 - cut) + cut * (1.0 - rsCdampRemainMs / rampMs));
+                rsPipeState.outX = rsPipeState.prevOutX + (rsPipeState.outX - rsPipeState.prevOutX) * mult;
+                rsPipeState.outY = rsPipeState.prevOutY + (rsPipeState.outY - rsPipeState.prevOutY) * mult;
+                rsCdampRemainMs = Math.max(0, rsCdampRemainMs - dt);
+            } else if (!CONFIG.RS_CDAMP_ENABLE) {
+                rsCdampRemainMs = 0;
+            }
+        } else if (btnYDampInitialized || btnYDampRemainMs > 0 || lsCdampRemainMs > 0 || rsCdampRemainMs > 0) {
             btnYDampInitialized = false;
             btnYDampPrevMask = 0;
             btnYDampRemainMs = 0;
+            lsCdampRemainMs = 0;
+            rsCdampRemainMs = 0;
         }
+        lsPipeState.prevOutX = lsPipeState.outX;
+        lsPipeState.prevOutY = lsPipeState.outY;
+        rsPipeState.prevOutX = rsPipeState.outX;
+        rsPipeState.prevOutY = rsPipeState.outY;
 
         let rumbleBoost = 0.0;
         if (CONFIG.RUMBLE_DAMP_ENABLE) {
@@ -6251,6 +6838,12 @@ function restartEngineLoop() {
                             combRy = 0.0;
                             send_gX = 0; send_gY = 0; send_gZ = 0;
                         } else {
+                            if (blockedStickGyroGame) {
+                                gyroRx = 0;
+                                gyroRy = 0;
+                                global.gyroOverflowX = 0;
+                                global.gyroOverflowY = 0;
+                            }
                             combRx = physRxNorm + (gyroRx / 127.0);
                             combRy = physRyNorm + (gyroRy / 127.0);
                             send_gX = 0; send_gY = 0; send_gZ = 0;
@@ -6569,9 +7162,14 @@ function restartEngineLoop() {
 }
 // [최종 안정화] 안전한 엔진 정지 및 리소스 해제 함수
 function cleanup(forceUnhide = false) {
+    if (stickGuardTimer) { clearInterval(stickGuardTimer); stickGuardTimer = null; }
+    blockedStickGyroGame = null;
     clearM360Hotkey(true);
     stopDsuServer();
     clearCalibrationTimers();
+    if (anatTimer1) { clearTimeout(anatTimer1); anatTimer1 = null; }
+    if (anatTimer2) { clearTimeout(anatTimer2); anatTimer2 = null; }
+    anatCalibPhase = 'IDLE';
     isCaling = false;
     isGyroMicroCalib = false;
     releaseAllMappedKeys();
@@ -6961,6 +7559,8 @@ function createWindow() {
 
     // 고정된 COM 포트 연결 시도(try-catch) 부분을 지우고, 방금 만든 자동 탐색 함수를 부릅니다.
     initHardwareMouse();
+    if (stickGuardTimer) clearInterval(stickGuardTimer);
+    stickGuardTimer = setInterval(pollStickGyroGuard, 3000);
 
     mainWindow = new BrowserWindow({
         width: 1280,
