@@ -77,5 +77,5 @@ Antarctica Engine is built strictly as a **fair, zero-macro input utility** for 
 * Licensed under the **GNU General Public License v3.0 or later (GPLv3+)**. See [`LICENSE`](LICENSE) and [`THIRD_PARTY_LICENSES.txt`](THIRD_PARTY_LICENSES.txt) for details.
 * Uses **[libVIIPER](https://github.com/Alia5/VIIPER)** by Alia5 (GPLv3+).
 * Uses **[SDL2 / SDL3](https://www.libsdl.org/)** (zlib License) for controller input, motion sensors, and rumble.
-* Community & Support: [Discord]([https://discord.gg/fNS3EEVsxh](https://discord.gg/SgQwb8Hwcc))
+* Community & Support: [Discord](https://discord.gg/SgQwb8Hwcc)
 
